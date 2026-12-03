@@ -15,6 +15,7 @@ import { IonDatetime } from '@ionic/react'
 import { Input } from './input'
 import { Popover, PopoverContent, PopoverTrigger } from './popover'
 import { dateTimeFormat } from '@/utils/common'
+import { civilExpiryLabel, dateFromCivilPicker } from '@/providers/logged-in/civil-id-display'
 
 
 interface FormInputProps {
@@ -26,7 +27,8 @@ interface FormInputProps {
   onFocus?: () => void,
   onChange?: (date: any) => void,
   required?: boolean,
-  maxDate?: Date
+  maxDate?: Date,
+  preserveCalendarDay?: boolean
 }
 
 export function FormDateTimeInput({
@@ -38,7 +40,8 @@ export function FormDateTimeInput({
   onFocus,
   onChange,
   required = false,
-  maxDate = undefined 
+  maxDate = undefined,
+  preserveCalendarDay = false,
 }: FormInputProps) {
   const id = useId()
 
@@ -48,19 +51,23 @@ export function FormDateTimeInput({
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-         
-    let value = form.getValues(name);
+    const value = form.getValues(name);
 
-    if (!value) {
+    if (!value || (value instanceof Date && Number.isNaN(value.getTime()))) {
+      setFormattedValue('');
       return;
     }
 
-    value =  typeof value == 'string' ? 
-      dateTimeFormat(value, 'dd/MM/yyyy') : dateTimeFormat(value.toISOString(), 'dd/MM/yyyy');
+    if (preserveCalendarDay) {
+      setFormattedValue(civilExpiryLabel(value));
+      return;
+    }
 
-    setFormattedValue(value);
+    setFormattedValue(typeof value == 'string'
+      ? dateTimeFormat(value, 'dd/MM/yyyy')
+      : dateTimeFormat(value.toISOString(), 'dd/MM/yyyy'));
 
-  }, [form.watch(name)])
+  }, [form.watch(name), preserveCalendarDay])
   
   return (
     <FormField
@@ -159,9 +166,12 @@ export function FormDateTimeInput({
                      }
                   max={maxDate ? maxDate.toISOString() : undefined}
                   onIonChange={(e) => {
-                    const date = new Date(e.detail.value as string || "");
+                    const raw = String(e.detail.value || '');
+                    const date = preserveCalendarDay
+                      ? dateFromCivilPicker(raw)
+                      : new Date(raw);
                     
-                    if (date) {
+                    if (date && !Number.isNaN(date.getTime())) {
                       form.setValue(name, date);
                       form.trigger(name);
 

@@ -10,7 +10,7 @@ import {
   Form
 } from "@/components/ui/form"
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
 import { profile, updateProfilePhoto } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
@@ -279,8 +279,8 @@ export default function PersonalPhotoPage() {
                     }}
                 />
 
-            <SubmitButton disabled={ !form.getValues().candidate_personal_photo || loading || uploading } float={ false } 
-              loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={ !form.getValues().candidate_personal_photo || loading || uploading }
+              loading={loading} />
             
           </form>
         </Form>

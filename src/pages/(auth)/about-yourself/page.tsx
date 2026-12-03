@@ -10,7 +10,7 @@ import {
   Form
 } from "@/components/ui/form"
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
 import { profile, updateIntro } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
@@ -136,8 +136,8 @@ export default function AboutYourselfPage() {
               form={form as any}
             />
  
-            <SubmitButton disabled={!form.formState.isValid || loading } 
-              loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading } 
+              loading={loading} />
             
           </form>
         </Form>

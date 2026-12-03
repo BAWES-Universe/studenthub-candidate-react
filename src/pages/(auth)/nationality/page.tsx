@@ -10,7 +10,7 @@ import {
   Form,
 } from "@/components/ui/form"
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import NationalityInput from "@/components/on-board/nationality-input";
 import React, { Suspense } from "react";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -191,7 +191,7 @@ export default function NationalityPage() {
             </div>
           </RadioGroup>
 
-          <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+          <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
         </form>
       </Form>
 

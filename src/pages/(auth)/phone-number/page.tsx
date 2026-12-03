@@ -14,9 +14,9 @@ import {
 } from "@/components/ui/form"
 import { PhoneInput } from "@/components/ui/phone-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
-import { profile, updatePhoneDetail } from "@/providers/logged-in/account.service";
+import { profile, profileResponseIsStale, updatePhoneDetail } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
 import { useAppDispatch, useAppSelector } from "@/store/store";
@@ -76,6 +76,10 @@ export default function PhoneNumberPage() {
       profile().then(res => {
         dispatch(setUser({ user: res }));
         form.setValue('phone', res.candidate_phone || "");
+      }).catch(error => {
+        if (!profileResponseIsStale(error)) {
+          console.error(error);
+        }
       }).finally(() => {
         setLoading(false);
       });
@@ -146,7 +150,7 @@ export default function PhoneNumberPage() {
                 )}
               />
 
-            <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
 
           </form>
         </Form>

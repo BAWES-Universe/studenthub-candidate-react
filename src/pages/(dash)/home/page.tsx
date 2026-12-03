@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { useIonRouter, useIonViewWillEnter } from '@ionic/react';
-import { getNextRouteToCompleteProfile, profile } from '@/providers/logged-in/account.service';
+import { completionRoute, describeNextProfileStep, getNextRouteToCompleteProfile, profile, profileResponseIsStale, resumesGuidedRegistration } from '@/providers/logged-in/account.service';
 //import { workHistory } from '@/providers/logged-in/candidate.service';
 import AccountStatus from '@/components/app/account-status';
 import { UpdateRequestNotices } from '@/components/app/update-request-notices';
@@ -38,6 +38,17 @@ const HomePage = () => {
 
     const dispatch = useAppDispatch();
 
+    const resumeGuidedSetup = (candidate: Candidate | null | undefined) => {
+        if (!candidate || candidate.isProfileCompleted) {
+            return;
+        }
+        const nextRoute = getNextRouteToCompleteProfile(candidate);
+        if (!resumesGuidedRegistration(nextRoute)) {
+            return;
+        }
+        router.push('/' + nextRoute);
+    };
+
     useIonViewWillEnter(() => {
         setNoticeReload((value) => value + 1);
     });
@@ -45,8 +56,8 @@ const HomePage = () => {
     useEffect(() => {
         if (!user) {
             loadProfile();
-        } else if (!user?.isProfileCompleted) {
-            completeProfile(user);
+        } else {
+            resumeGuidedSetup(user);
         }
 
         loadWorkHistoryData();
@@ -70,13 +81,12 @@ const HomePage = () => {
             dispatch(setUser({
                 user: data
             }));
-
-            if (!data?.isProfileCompleted) {
-                completeProfile(data);
-            }
+            resumeGuidedSetup(data);
 
         } catch (error) {
-            console.error(error);
+            if (!profileResponseIsStale(error)) {
+                console.error(error);
+            }
         } finally {
             setLoadingProfile(false);
         }
@@ -93,13 +103,11 @@ const HomePage = () => {
  
     const completeProfile = (user: Candidate) => {
         
-        const nextRoute: string | undefined = getNextRouteToCompleteProfile(user);
- 
-        if (nextRoute) {
-            router.push('/' + nextRoute + '?fromProfile=1');
-        } else {
-            router.push('/profile');
+        const href = completionRoute(getNextRouteToCompleteProfile(user));
+        if (!href) {
+            return;
         }
+        router.push(href);
 
         /*if (!user?.pendingField || user?.pendingField?.length == 0) {
             router.push('/profile');
@@ -218,7 +226,7 @@ const HomePage = () => {
                 <div>
                     {/* Student Account Status */}
                     <AccountStatus />
-                    <UpdateRequestNotices reloadToken={noticeReload} />
+                    <UpdateRequestNotices reloadToken={noticeReload} origin="home" />
 
                     { user && !user.isProfileCompleted && <Card className="p-0 mb-4">
                             <CardHeader>
@@ -228,7 +236,9 @@ const HomePage = () => {
                         </CardHeader>
                         <CardContent>      
                             <p className="mt-[2px] mb-4 text-[#68687a] text-sm font-normal leading-tight">
-                                { t("Please complete your profile to start working with StudentHub.") }</p>
+                                { t("Please complete your profile to start working with StudentHub.") }
+                                { describeNextProfileStep(user) && ` ${t("Next, add {{step}}.", { step: t(describeNextProfileStep(user) || "") })}` }
+                            </p>
                             <Button variant={'outline'} onClick={() => completeProfile(user)}>
                                 { t("Complete profile") }
                             </Button>
@@ -291,9 +301,11 @@ const HomePage = () => {
                                 <p className="mt-[2px] mb-4 text-[#68687a] text-sm font-normal leading-tight">
                                    { t("You won’t be able to receive payments until we have your valid civil ID.") }
                                 </p>
-                                <Link to='/civil-id?fromProfile=1'>
+                                <Link to='/civil-id?from=home'>
                                 <Button variant={'outline'} className="btn-civil-detail">
-                                    {t("Upload Civil ID")}
+                                    {(user.candidate_civil_id || user.candidate_civil_expiry_date)
+                                        ? t("Update Civil ID")
+                                        : t("Upload Civil ID")}
                                 </Button>
                                 </Link>
                             </CardContent>

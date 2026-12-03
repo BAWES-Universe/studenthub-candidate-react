@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/form"
 import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 
 import { Suspense, useEffect, useState } from "react";
 import { profile, updateProfileUrl } from "@/providers/logged-in/account.service";
@@ -130,7 +130,7 @@ export default function ProfileUrlPage() {
               type="text"
             />
  
-            <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
             
           </form>
         </Form>

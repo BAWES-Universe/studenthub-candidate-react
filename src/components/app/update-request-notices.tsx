@@ -4,9 +4,15 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { listNotifications } from '@/providers/logged-in/candidate-notification.service';
-import { loadDocumentReminders } from '@/providers/logged-in/update-request-notices';
+import { activityActionHref, loadDocumentReminders } from '@/providers/logged-in/update-request-notices';
 
-export function UpdateRequestNotices({ reloadToken = 0 }: { reloadToken?: number }) {
+export function UpdateRequestNotices({
+    reloadToken = 0,
+    origin,
+}: {
+    reloadToken?: number;
+    origin: 'home' | 'profile';
+}) {
     const { t } = useTranslation();
     const [notices, setNotices] = useState({ photo: false, civil: false });
 
@@ -57,7 +63,7 @@ export function UpdateRequestNotices({ reloadToken = 0 }: { reloadToken?: number
                         </CardTitle>
                     </CardHeader>
                     <CardContent>
-                        <Link to="/civil-id?fromProfile=1">
+                        <Link to={activityActionHref(13, origin) || '/civil-id'}>
                             <Button variant="outline">{t('Update Civil ID')}</Button>
                         </Link>
                     </CardContent>

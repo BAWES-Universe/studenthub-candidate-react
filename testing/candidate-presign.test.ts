@@ -13,6 +13,7 @@ import {
     PROFILE_PHOTO_MAX_BYTES,
     SINGLE_PUT_MAX_BYTES,
     TEMP_UPLOAD_HOST,
+    allowsUploadTarget,
     candidateUploadError,
     getPublicFileMetadata,
     startCandidateUpload,
@@ -303,5 +304,20 @@ describe('candidate telemetry redaction', () => {
         const cleaned = redactPresignedUploadUrl(mixed);
         expect(cleaned).not.toContain('syntheticrawvalue');
         expect(cleaned.toLowerCase()).toContain('x-amz-signature=%5bredacted%5d');
+    });
+});
+
+describe('upload target', () => {
+    const awsUpload = 'https://' + TEMP_UPLOAD_HOST + '/front.png';
+    const localUpload = 'http://127.0.0.1:22180/front.png';
+
+    it('keeps a hosted API on the temporary bucket', () => {
+        expect(allowsUploadTarget('https://student.api.studenthub.co/v1', awsUpload, awsUpload)).toBe(true);
+        expect(allowsUploadTarget('https://student.api.studenthub.co/v1', localUpload, localUpload)).toBe(false);
+    });
+
+    it('keeps a local API on loopback storage', () => {
+        expect(allowsUploadTarget('http://127.0.0.1:22080/v1', localUpload, localUpload)).toBe(true);
+        expect(allowsUploadTarget('http://127.0.0.1:22080/v1', awsUpload, awsUpload)).toBe(false);
     });
 });

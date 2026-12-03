@@ -10,7 +10,7 @@ import {
   Form
 } from "@/components/ui/form"
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { useState, useEffect, Suspense } from "react";
 import { profile, updateSkills } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
@@ -216,7 +216,7 @@ export default function SkillsPage() {
             </span>
             </div> 
 
-            <SubmitButton disabled={ skills.length == 0 || loading} loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={ skills.length == 0 || loading} loading={loading} />
             
           </form>
         </Form>
