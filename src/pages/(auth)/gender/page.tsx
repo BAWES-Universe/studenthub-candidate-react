@@ -2,7 +2,7 @@
 
 import { OnboardProgress } from "@/components/on-board/progress";
  
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import OnboardFooter from "@/components/on-board/layout/footer";
 import { Suspense } from "react";
 import { useEffect, useState } from "react";
@@ -129,7 +129,7 @@ export default function GenderPage() {
                 </button>
             </div>
 
-            <SubmitButton onClick={onSubmit} disabled={loading || !gender} loading={loading}></SubmitButton>
+            <ProfileEditActions onClick={onSubmit} disabled={loading || !gender} loading={loading} />
         </div>
         <OnboardFooter></OnboardFooter>
       </AuthLayout>

@@ -3,6 +3,7 @@ import { initReactI18next } from "react-i18next";
 import LanguageDetector from 'i18next-browser-languagedetector';
 import Backend from 'i18next-xhr-backend';
 import { store } from "@/store/store";
+import { applyDocumentLanguage } from "@/store/slices/appSlice";
  
 
 const state = store.getState(); // Get the state directly from the store
@@ -42,5 +43,8 @@ i18n
     useSuspense: false, // Set to false if you want to avoid suspense
   },
 });
+
+applyDocumentLanguage(language || "ar");
+i18n.on("languageChanged", applyDocumentLanguage);
 
 export default i18n;

@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/form"
 import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Button } from "@/components/ui/button";
 
 import { Suspense, useEffect, useState } from "react";
@@ -380,7 +380,7 @@ export default function EducationsPage() {
               <img src="/assets/icons/plus.svg" /> {t("Add education")}
                     </Button>
 
-            <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
           </form>
         </Form>
 

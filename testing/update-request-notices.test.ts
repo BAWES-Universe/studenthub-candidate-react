@@ -50,6 +50,8 @@ describe('document notification reminders', () => {
     it('keeps an Activity link after the reminder is read', () => {
         expect(activityActionHref(12)).toBe('/personal-photo?fromProfile=1');
         expect(activityActionHref(13)).toBe('/civil-id?fromProfile=1');
+        expect(activityActionHref(13, 'home')).toBe('/civil-id?from=home');
+        expect(activityActionHref(13, 'profile')).toBe('/civil-id?from=profile');
         expect(activityActionHref(14)).toBeNull();
     });
 });

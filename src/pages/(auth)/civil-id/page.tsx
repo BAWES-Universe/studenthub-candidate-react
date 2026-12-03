@@ -14,8 +14,11 @@ import OnboardFooter from "@/components/on-board/layout/footer";
 import SubmitButton from "@/components/ui/submit-button";
 import { Button } from "@/components/ui/button";
 
-import { Suspense, useEffect, useState } from "react";
-import { profile, removeCivilPhotoBack, removeCivilPhotoFront, updateCivilIdAndExpiryDate, updateCivilPhotoBack, updateCivilPhotoFront } from "@/providers/logged-in/account.service";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { describeNextProfileStep, profile, removeCivilPhotoBack, removeCivilPhotoFront, updateCivilIdAndExpiryDate, updateCivilPhotoBack, updateCivilPhotoFront } from "@/providers/logged-in/account.service";
+import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, dateForStoredCivilExpiry, kuwaitCalendarDay, retainCivilPhotoKey } from "@/providers/logged-in/civil-id-display";
+import { applyCivilRemoval, runExistingCivilSave } from "@/providers/logged-in/civil-id-save";
+import { store } from "@/store/store";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react";
 import { useAppDispatch, useAppSelector } from "@/store/store";
@@ -23,6 +26,7 @@ import { setUser } from "@/store/slices/userSlice";
 import { uploadFileToTempS3 } from "@/providers/logged-in/aws.service";
 import { CANDIDATE_IMAGE_ACCEPT, candidateUploadError } from "@/providers/logged-in/temp-upload";
 import { page, track } from "@/providers/analytics.service";
+import { toast } from "@/hooks/use-toast";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
@@ -36,6 +40,14 @@ export default function CivilIdPage() {
   const [removingBackId, setRemovingBackId] = useState(false);
   const [uploadingFrontId, setUploadingFrontId] = useState(false);
   const [uploadingBackId, setUploadingBackId] = useState(false);
+  const [frontPreviewFailed, setFrontPreviewFailed] = useState(false);
+  const [backPreviewFailed, setBackPreviewFailed] = useState(false);
+  const [photoSavedNow, setPhotoSavedNow] = useState(false);
+  const [pendingFrontUrl, setPendingFrontUrl] = useState<string | null>(null);
+  const [pendingBackUrl, setPendingBackUrl] = useState<string | null>(null);
+  const pendingFrontFile = useRef<File | null>(null);
+  const pendingBackFile = useRef<File | null>(null);
+  const savedExpiry = useRef<Date | undefined>(undefined);
 
   const { user } = useAppSelector(state => state.user);
 
@@ -45,6 +57,13 @@ export default function CivilIdPage() {
   const { t} = useTranslation();
 
   let query = useQuery();
+  const requestedFrom = query.get('from');
+  const origin = requestedFrom === 'home' || requestedFrom === 'profile'
+    ? requestedFrom
+    : (query.get('fromProfile') ? 'profile' : 'onboarding');
+  const editingExisting = origin !== 'onboarding';
+  const bucketBase = import.meta.env.VITE_PERMANENT_BUCKET_URL || '';
+  const photoUrl = (key?: string | null) => civilPhotoDisplayUrl(key, bucketBase) || undefined;
   
   useEffect(() => {
 
@@ -62,20 +81,42 @@ export default function CivilIdPage() {
 
   const maxCivilIdExpiryDate = new Date(new Date().setFullYear(new Date().getFullYear() + 10));
   const formSchema = z.object({
-    candidate_civil_photo_back_url: z.string().nullable(),
-    candidate_civil_photo_front_url: z.string().nullable(),
-    candidate_civil_photo_back: z.string({
-          required_error: 'Please upload back side of your national id.'
-      }).min(1, t('Please upload back side of your national id.')),
-    candidate_civil_photo_front: z.string({
-          required_error: 'Please upload front side of your national id.'
-      }).min(1, t('Please upload front side of your national id.')),
+    candidate_civil_photo_back_url: z.string().nullish(),
+    candidate_civil_photo_front_url: z.string().nullish(),
+    candidate_civil_photo_back: z.string().superRefine((value, ctx) => {
+      if (!civilPhotoSidePresent(value, Boolean(pendingBackFile.current))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: t('Please upload the back of your Civil ID.'),
+        });
+      }
+    }),
+    candidate_civil_photo_front: z.string().superRefine((value, ctx) => {
+      if (!civilPhotoSidePresent(value, Boolean(pendingFrontFile.current))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: t('Please upload the front of your Civil ID.'),
+        });
+      }
+    }),
     candidate_civil_expiry_date: z.date({
-      }).min(new Date(), {
-        message: t("Expired ID not allowed."),
-      }).max(maxCivilIdExpiryDate, {
-        message: t("ID cannot be more than 10 years from now."),
-      }),
+      required_error: t('Please add the expiry date.'),
+      invalid_type_error: t('Please add the expiry date.'),
+    }).superRefine((value, ctx) => {
+      const problem = civilExpiryProblem(value, new Date());
+      if (problem === 'expired') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: t('This Civil ID is expired. Enter the expiry date shown on the card.'),
+        });
+      }
+      if (problem === 'too-far') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: t('ID cannot be more than 10 years from now.'),
+        });
+      }
+    }),
     candidate_civil_id: z.string({
         required_error: 'Please add id number.'
     }).min(1, t('Please add id number.'))
@@ -86,132 +127,261 @@ export default function CivilIdPage() {
     mode: "all",
     defaultValues: {
         candidate_civil_id: user?.candidate_civil_id || "",
-        candidate_civil_expiry_date: user?.candidate_civil_expiry_date && user?.candidate_civil_expiry_date?.length > 0? 
-          new Date(user?.candidate_civil_expiry_date) : undefined,
-        candidate_civil_photo_back: user?.candidate_civil_photo_back,
-        candidate_civil_photo_front: user?.candidate_civil_photo_front,
-        candidate_civil_photo_back_url: user?.candidate_civil_photo_back?
-           import.meta.env.VITE_PERMANENT_BUCKET_URL  + 'photos/' + user?.candidate_civil_photo_back: undefined,
-        candidate_civil_photo_front_url: user?.candidate_civil_photo_front?
-          import.meta.env.VITE_PERMANENT_BUCKET_URL  + 'photos/' + user?.candidate_civil_photo_front: undefined,
+        candidate_civil_expiry_date: dateForStoredCivilExpiry(user?.candidate_civil_expiry_date),
+        candidate_civil_photo_back: user?.candidate_civil_photo_back || "",
+        candidate_civil_photo_front: user?.candidate_civil_photo_front || "",
+        candidate_civil_photo_back_url: photoUrl(user?.candidate_civil_photo_back),
+        candidate_civil_photo_front_url: photoUrl(user?.candidate_civil_photo_front),
     },
   });
 
   useEffect(() => {
-    if (!user) {
-   //  form.setValue('phone', user?.candidate_phone || "");
-    //} else {
-
-      setLoading(true);
-
-      profile().then(res => {
-        dispatch(setUser({ user: res }));
-
-        if (res.candidate_civil_id) {
-          form.setValue('candidate_civil_id', res.candidate_civil_id || "");
-          form.trigger('candidate_civil_id');
-        }
-
-        if (res.candidate_civil_expiry_date) {
-          form.setValue('candidate_civil_expiry_date', new Date(res.candidate_civil_expiry_date));
-          form.trigger('candidate_civil_expiry_date');
-        }
-
-        form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back);
-        form.trigger('candidate_civil_photo_back');
-
-        form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front);
-        form.trigger('candidate_civil_photo_front');
-
-        if (res.candidate_civil_photo_back) {
-          form.setValue('candidate_civil_photo_back_url', import.meta.env.VITE_PERMANENT_BUCKET_URL  + 'photos/' + res.candidate_civil_photo_back);
-          form.trigger('candidate_civil_photo_back_url');
-        }
-
-        if (res.candidate_civil_photo_front) {
-          form.setValue('candidate_civil_photo_front_url', import.meta.env.VITE_PERMANENT_BUCKET_URL  + 'photos/' + res.candidate_civil_photo_front);
-          form.trigger('candidate_civil_photo_front_url');
-        }
-
-        
-      }).finally(() => {
-        setLoading(false);
-      });
-    }
-  }, [user]);
-
-  // 2. Define a submit handler.
-  function onSubmit(values: z.infer<typeof formSchema>) {
-    
+    let active = true;
     setLoading(true);
 
-    const date = values.candidate_civil_expiry_date.toISOString();
+    profile().then(async res => {
+      if (!active) {
+        return;
+      }
+      dispatch(setUser({ user: res }));
+      setFrontPreviewFailed(false);
+      setBackPreviewFailed(false);
+      savedExpiry.current = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
+      if (pendingFrontFile.current || pendingBackFile.current) {
+        return;
+      }
+      form.setValue('candidate_civil_id', res.candidate_civil_id || "");
+      const storedExpiry = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
+      if (storedExpiry) {
+        form.setValue('candidate_civil_expiry_date', storedExpiry);
+      }
+      form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back || "");
+      form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front || "");
+      form.setValue('candidate_civil_photo_back_url', photoUrl(res.candidate_civil_photo_back) ?? null);
+      form.setValue('candidate_civil_photo_front_url', photoUrl(res.candidate_civil_photo_front) ?? null);
+      await form.trigger();
+    }).finally(() => {
+      if (active) {
+        setLoading(false);
+      }
+    });
 
-    updateCivilIdAndExpiryDate(values.candidate_civil_id, date).then((res: any) => {
-      if (res.operation == 'success') {
+    return () => {
+      active = false;
+    };
+  }, []);
 
-        if (user) {
-          
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_civil_id: values.candidate_civil_id,
-            candidate_civil_expiry_date: date
-          } }));
-        }
+  function leaveEditor() {
+    router.push(origin === 'home' ? '/home' : '/profile');
+  }
 
-        if (query.get('fromProfile')) {
-          router.push('/profile');
-        } else {
-          router.push('/preferred-time');
-        }
+  function rememberPreview(side: 'front' | 'back', file: File) {
+    const url = URL.createObjectURL(file);
+    if (side === 'front') {
+      if (pendingFrontUrl) {
+        URL.revokeObjectURL(pendingFrontUrl);
+      }
+      pendingFrontFile.current = file;
+      setPendingFrontUrl(url);
+    } else {
+      if (pendingBackUrl) {
+        URL.revokeObjectURL(pendingBackUrl);
+      }
+      pendingBackFile.current = file;
+      setPendingBackUrl(url);
+    }
+    form.setValue('candidate_civil_expiry_date', undefined as never);
+    form.trigger();
+    setPhotoSavedNow(false);
+  }
 
-      } else {
-         
+  function keepOriginal(side: 'front' | 'back') {
+    if (side === 'front') {
+      if (pendingFrontUrl) {
+        URL.revokeObjectURL(pendingFrontUrl);
+      }
+      pendingFrontFile.current = null;
+      setPendingFrontUrl(null);
+    } else {
+      if (pendingBackUrl) {
+        URL.revokeObjectURL(pendingBackUrl);
+      }
+      pendingBackFile.current = null;
+      setPendingBackUrl(null);
+    }
+    if (!pendingFrontFile.current && !pendingBackFile.current && savedExpiry.current) {
+      form.setValue('candidate_civil_expiry_date', savedExpiry.current);
+      form.trigger('candidate_civil_expiry_date');
+    }
+  }
+
+  async function uploadTemp(file: File) {
+    const upload = uploadFileToTempS3(file, 'civil_id');
+    const response: any = await upload.done();
+    return response.Key as string;
+  }
+
+  async function onSubmit(values: z.infer<typeof formSchema>) {
+    setLoading(true);
+    const date = kuwaitCalendarDay(values.candidate_civil_expiry_date);
+    let pendingFrontKey: string | undefined;
+    let pendingBackKey: string | undefined;
+
+    try {
+      const outcome = await runExistingCivilSave({
+        startedToken: store.getState().auth.token,
+        currentToken: () => store.getState().auth.token,
+        uploads: [
+          async () => {
+            if (editingExisting && pendingFrontFile.current) {
+              pendingFrontKey = await uploadTemp(pendingFrontFile.current);
+            }
+          },
+          async () => {
+            if (editingExisting && pendingBackFile.current) {
+              pendingBackKey = await uploadTemp(pendingBackFile.current);
+            }
+          },
+        ],
+        submit: async () => {
+          const request = civilIdEditRequest({
+            civilId: values.candidate_civil_id,
+            expiryIso: date,
+            pendingFrontKey,
+            pendingBackKey,
+          });
+          return updateCivilIdAndExpiryDate(
+            request.civil_id,
+            request.civil_expiry_date,
+            {
+              civil_photo_front: request.civil_photo_front,
+              civil_photo_back: request.civil_photo_back,
+            }
+          );
+        },
+        readProfile: () => profile(),
+        onSaved: (latest, usedEnteredValues) => {
+          const refreshed = usedEnteredValues || !latest
+            ? (user ? {
+                ...user,
+                candidate_civil_id: values.candidate_civil_id,
+                candidate_civil_expiry_date: date,
+                candidate_civil_photo_front: pendingFrontKey || values.candidate_civil_photo_front,
+                candidate_civil_photo_back: pendingBackKey || values.candidate_civil_photo_back,
+              } : user)
+            : latest;
+
+          if (refreshed) {
+            dispatch(setUser({ user: refreshed }));
+          }
+
+          if (pendingFrontUrl) {
+            URL.revokeObjectURL(pendingFrontUrl);
+          }
+          if (pendingBackUrl) {
+            URL.revokeObjectURL(pendingBackUrl);
+          }
+          pendingFrontFile.current = null;
+          pendingBackFile.current = null;
+          setPendingFrontUrl(null);
+          setPendingBackUrl(null);
+
+          const step = describeNextProfileStep(refreshed || null);
+          toast({
+            title: t('Civil ID saved'),
+            description: step
+              ? t('Your Civil ID details were updated. Next, add {{step}}.', { step: t(step) })
+              : t('Your Civil ID details were updated.'),
+          });
+
+          if (origin === 'home') {
+            router.push('/home');
+          } else if (origin === 'profile') {
+            router.push('/profile');
+          } else {
+            router.push('/preferred-time');
+          }
+        },
+      });
+
+      if (outcome.status === 'upload-failed') {
+        alertDialog({
+          title: t('Error'),
+          description: t('The photo could not be uploaded. Your selected photos are still here, so you can try Save again.'),
+        });
+      } else if (outcome.status === 'rejected') {
         alertDialog({
           title: t("Error"),
-          description: errorMessage(res.message),
+          description: errorMessage(outcome.message),
         });
       }
-    }).finally(() => {
+    } catch {
+      alertDialog({
+        title: t('Error'),
+        description: t('The photo could not be uploaded. Your selected photos are still here, so you can try Save again.'),
+      });
+    } finally {
       setLoading(false);
-    });
+    }
   } 
 
   function resetFrontId() {
-
+    const startedToken = store.getState().auth.token;
     setRemovingFrontId(true);
 
-    removeCivilPhotoFront().then(() => {
-      form.setValue('candidate_civil_photo_front', '');
-      form.trigger('candidate_civil_photo_front');
-      form.setValue('candidate_civil_photo_front_url', '');
-      form.trigger('candidate_civil_photo_front_url');
+    applyCivilRemoval({
+      startedToken,
+      currentToken: () => store.getState().auth.token,
+      remove: () => removeCivilPhotoFront(),
+      onFailed: () => {
+        alertDialog({
+          title: t('Error'),
+          description: t('The photo could not be removed. It is still on your profile.'),
+        });
+      },
+      onRemoved: () => {
+        form.setValue('candidate_civil_photo_front', '');
+        form.trigger('candidate_civil_photo_front');
+        form.setValue('candidate_civil_photo_front_url', '');
+        form.trigger('candidate_civil_photo_front_url');
 
-      dispatch(setUser({ user: {
-        ...user,
-        candidate_civil_photo_front: null
-      } }));
-
+        dispatch(setUser({ user: {
+          ...user,
+          candidate_civil_photo_front: null
+        } }));
+        toast({ title: t('Civil ID photo removed.') });
+      },
     }).finally(() => {
       setRemovingFrontId(false);
     });
   }
 
   function resetBackId() {
-    
+    const startedToken = store.getState().auth.token;
     setRemovingBackId(true);
 
-    removeCivilPhotoBack().then(() => {
-      form.setValue('candidate_civil_photo_back', '');
-      form.trigger('candidate_civil_photo_back');
-      form.setValue('candidate_civil_photo_back_url', '');
-      form.trigger('candidate_civil_photo_back_url');
+    applyCivilRemoval({
+      startedToken,
+      currentToken: () => store.getState().auth.token,
+      remove: () => removeCivilPhotoBack(),
+      onFailed: () => {
+        alertDialog({
+          title: t('Error'),
+          description: t('The photo could not be removed. It is still on your profile.'),
+        });
+      },
+      onRemoved: () => {
+        form.setValue('candidate_civil_photo_back', '');
+        form.trigger('candidate_civil_photo_back');
+        form.setValue('candidate_civil_photo_back_url', '');
+        form.trigger('candidate_civil_photo_back_url');
 
-      dispatch(setUser({ user: {
-        ...user,
-        candidate_civil_photo_back: null
-      } }));
-
+        dispatch(setUser({ user: {
+          ...user,
+          candidate_civil_photo_back: null
+        } }));
+        toast({ title: t('Civil ID photo removed.') });
+      },
     }).finally(() => {
       setRemovingBackId(false);
     });
@@ -225,30 +395,34 @@ export default function CivilIdPage() {
 
       if (res.candidate_civil_photo_back) {
 
-        form.setValue('candidate_civil_photo_back_url', 
-          import.meta.env.VITE_PERMANENT_BUCKET_URL  + 'photos/' + res.candidate_civil_photo_back);
+        form.setValue('candidate_civil_photo_back_url', photoUrl(res.candidate_civil_photo_back));
         form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back);
+        setBackPreviewFailed(false);
         form.trigger('candidate_civil_photo_back_url');
         form.trigger('candidate_civil_photo_back');
       }
 
       if (res.candidate_civil_photo_front) {  
-        form.setValue('candidate_civil_photo_front_url', 
-          import.meta.env.VITE_PERMANENT_BUCKET_URL  + 'photos/' + res.candidate_civil_photo_front);
+        form.setValue('candidate_civil_photo_front_url', photoUrl(res.candidate_civil_photo_front));
         form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front);
+        setFrontPreviewFailed(false);
         form.trigger('candidate_civil_photo_front_url');
         form.trigger('candidate_civil_photo_front');
       }
 
-      if (res.candidate_civil_id) {
-        form.setValue('candidate_civil_id', res.candidate_civil_id);
-        form.trigger('candidate_civil_id');
+      form.setValue('candidate_civil_id', res.candidate_civil_id || '');
+      const uploadedExpiry = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
+      if (uploadedExpiry) {
+        form.setValue('candidate_civil_expiry_date', uploadedExpiry);
+      } else {
+        form.setValue('candidate_civil_expiry_date', undefined as never);
       }
-
-      if (res.candidate_civil_expiry_date) {
-        form.setValue('candidate_civil_expiry_date', new Date(res.candidate_civil_expiry_date));
-        form.trigger('candidate_civil_expiry_date');
-      }
+      form.trigger();
+      setPhotoSavedNow(true);
+      toast({
+        title: t('Photo saved'),
+        description: t('This photo is already on your profile. Cancel will not remove it. Enter the ID number and expiry again, then choose Save changes.'),
+      });
       
       dispatch(setUser({ user: {
         ...user,
@@ -270,7 +444,7 @@ export default function CivilIdPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 100, 72]}></OnboardProgress> }
+        { !editingExisting && <OnboardProgress arrProgress={[100, 100, 72]}></OnboardProgress> }
 
         <h5 className="text-[color:var(--Neutral-100,#0F0F2C)] text-center 
          text-[40px] font-bold leading-[56px] mt-[102px] mb-[38px]">
@@ -279,7 +453,29 @@ export default function CivilIdPage() {
   { /**block-inline max-w-[313px] xs:max-w-full xs:w-full  */}
 
        <div suppressHydrationWarning={true} className="flex flex-col sm:flex-row max-w-[640px]  min-h-[196px] m-auto mb-[24px]">
-            { !form.getValues().candidate_civil_photo_front && 
+            { form.getValues().candidate_civil_photo_front && frontPreviewFailed && !pendingFrontUrl &&
+            <div className="xs:max-w-full w-full sm:max-w-[313px] flex-none rounded-2xl mb-[24px] sm:mb-0 sm:me-[24px]">
+                <p className="text-sm text-destructive" role="alert">
+                    {t('We couldn’t display the saved front photo. It is still on your profile, so you can save without uploading it again.')}
+                </p>
+                { editingExisting && <>
+                  <input type="file" id="frontIdReplaceFailed" className="hidden" accept={CANDIDATE_IMAGE_ACCEPT} onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const formatError = candidateUploadError(file, 'civil_id');
+                    if (formatError) {
+                      alertDialog({ title: t("Invalid File Format"), description: formatError });
+                      e.target.value = '';
+                      return;
+                    }
+                    rememberPreview('front', file);
+                    e.target.value = '';
+                  }} />
+                  <a onClick={() => document.getElementById('frontIdReplaceFailed')?.click()} className="text-[color:var(--Blue-Tint-Main,#4C70F2)] text-xs font-medium leading-4 mt-[16px] block cursor-pointer text-center">{t('Replace')}</a>
+                </> }
+            </div> }
+
+            { !form.getValues().candidate_civil_photo_front && !pendingFrontUrl && 
             <div className="xs:max-w-full sm:max-w-[313px]  flex-none text-center py-[24px] px-[46px] shrink-0 border-[color:var(--Neutral-30,#EEEEF0)] 
                 [background:var(--Neutral-10,#FAFAFA)] rounded-2xl border-[1.333px] border-dashed mb-[24px] sm:mb-0 sm:me-[24px]">
 
@@ -309,6 +505,12 @@ export default function CivilIdPage() {
                                 title: t("Invalid File Format"),
                                 description: formatError
                               });
+                              e.target.value = '';
+                              return;
+                            }
+
+                            if (editingExisting) {
+                              rememberPreview('front', file);
                               e.target.value = '';
                               return;
                             }
@@ -357,18 +559,70 @@ export default function CivilIdPage() {
                 </a>
             </div> }
 
-            { form.getValues().candidate_civil_photo_front && <div className="xs:max-w-full w-full sm:max-w-[313px]  flex-none 
+            { form.formState.errors.candidate_civil_photo_front &&
+                <p className="text-sm text-destructive mb-2" role="alert">
+                    {form.formState.errors.candidate_civil_photo_front.message}
+                </p> }
+
+            { (pendingFrontUrl || (form.getValues().candidate_civil_photo_front && !frontPreviewFailed)) && <div className="xs:max-w-full w-full sm:max-w-[313px]  flex-none 
                   rounded-2xl mb-[24px] sm:mb-0 sm:me-[24px]">
 
-                <img onError={() => resetFrontId()} src={form.getValues().candidate_civil_photo_front_url || ""} className="w-full"></img>   
+                <img onError={() => {
+                    if (pendingFrontUrl) {
+                        return;
+                    }
+                    retainCivilPhotoKey(form.getValues().candidate_civil_photo_front);
+                    setFrontPreviewFailed(true);
+                }} src={pendingFrontUrl || form.getValues().candidate_civil_photo_front_url || ""} className="w-full"></img>   
 
-                <Button variant={"ghost"} disabled={removingFrontId} onClick={resetFrontId} className="text-[color:var(--Neutral-70,#7D7D8D)] text-sm font-medium leading-5 text-center m-auto mt-[12px]">
-                    <img src="/assets/icons/trash.svg" className="w-[16px]"></img>  
-                    { removingFrontId ? t("Removing...") : t("Remove") }
-                </Button>
+                { pendingFrontUrl
+                  ? <Button type="button" variant={"ghost"} onClick={() => keepOriginal('front')} className="text-[color:var(--Neutral-70,#7D7D8D)] text-sm font-medium leading-5 text-center m-auto mt-[12px]">{t('Keep original')}</Button>
+                  : <>
+                    { editingExisting && <>
+                      <input type="file" id="frontIdReplace" className="hidden" accept={CANDIDATE_IMAGE_ACCEPT} onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const formatError = candidateUploadError(file, 'civil_id');
+                        if (formatError) {
+                          alertDialog({ title: t("Invalid File Format"), description: formatError });
+                          e.target.value = '';
+                          return;
+                        }
+                        rememberPreview('front', file);
+                        e.target.value = '';
+                      }} />
+                      <a onClick={() => document.getElementById('frontIdReplace')?.click()} className="text-[color:var(--Blue-Tint-Main,#4C70F2)] text-xs font-medium leading-4 mt-[16px] block cursor-pointer text-center">{t('Replace')}</a>
+                    </> }
+                    <Button variant={"ghost"} disabled={removingFrontId} onClick={resetFrontId} className="text-[color:var(--Neutral-70,#7D7D8D)] text-sm font-medium leading-5 text-center m-auto mt-[12px]">
+                        <img src="/assets/icons/trash.svg" className="w-[16px]"></img>  
+                        { removingFrontId ? t("Removing...") : t("Remove") }
+                    </Button>
+                  </> }
             </div> }
             
-            { !form.getValues().candidate_civil_photo_back && <div className="xs:max-w-full sm:max-w-[313px] flex-none text-center py-[24px] px-[46px] shrink-0 border-[color:var(--Neutral-30,#EEEEF0)] 
+            { form.getValues().candidate_civil_photo_back && backPreviewFailed && !pendingBackUrl &&
+            <div className="xs:max-w-full sm:max-w-[313px] w-full flex-none rounded-2xl mb-[24px] sm:mb-0">
+                <p className="text-sm text-destructive" role="alert">
+                    {t('We couldn’t display the saved back photo. It is still on your profile, so you can save without uploading it again.')}
+                </p>
+                { editingExisting && <>
+                  <input type="file" id="backIdReplaceFailed" className="hidden" accept={CANDIDATE_IMAGE_ACCEPT} onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const formatError = candidateUploadError(file, 'civil_id');
+                    if (formatError) {
+                      alertDialog({ title: t("Invalid File Format"), description: formatError });
+                      e.target.value = '';
+                      return;
+                    }
+                    rememberPreview('back', file);
+                    e.target.value = '';
+                  }} />
+                  <a onClick={() => document.getElementById('backIdReplaceFailed')?.click()} className="text-[color:var(--Blue-Tint-Main,#4C70F2)] text-xs font-medium leading-4 mt-[16px] block cursor-pointer text-center">{t('Replace')}</a>
+                </> }
+            </div> }
+
+            { !form.getValues().candidate_civil_photo_back && !pendingBackUrl && <div className="xs:max-w-full sm:max-w-[313px] flex-none text-center py-[24px] px-[46px] shrink-0 border-[color:var(--Neutral-30,#EEEEF0)] 
                 [background:var(--Neutral-10,#FAFAFA)] rounded-2xl border-[1.333px] border-dashed">
 
                 <img src="/assets/icons/id-back.svg" className="m-auto"></img>   
@@ -395,6 +649,12 @@ export default function CivilIdPage() {
                                 title: t("Invalid File Format"),
                                 description: formatError
                               });
+                              e.target.value = '';
+                              return;
+                            }
+
+                            if (editingExisting) {
+                              rememberPreview('back', file);
                               e.target.value = '';
                               return;
                             }
@@ -443,15 +703,45 @@ export default function CivilIdPage() {
             </div> }
 
 
-            { form.getValues().candidate_civil_photo_back && <div className="xs:max-w-full sm:max-w-[313px] w-full flex-none 
+            { form.formState.errors.candidate_civil_photo_back &&
+                <p className="text-sm text-destructive mb-2" role="alert">
+                    {form.formState.errors.candidate_civil_photo_back.message}
+                </p> }
+
+            { (pendingBackUrl || (form.getValues().candidate_civil_photo_back && !backPreviewFailed)) && <div className="xs:max-w-full sm:max-w-[313px] w-full flex-none 
                   rounded-2xl mb-[24px] sm:mb-0">
 
-                <img onError={() => resetBackId()} src={form.getValues().candidate_civil_photo_back_url || ""} className="w-full"></img>   
+                <img onError={() => {
+                    if (pendingBackUrl) {
+                        return;
+                    }
+                    retainCivilPhotoKey(form.getValues().candidate_civil_photo_back);
+                    setBackPreviewFailed(true);
+                }} src={pendingBackUrl || form.getValues().candidate_civil_photo_back_url || ""} className="w-full"></img>   
 
-                <Button variant={ "ghost"} disabled={removingBackId} onClick={resetBackId} className="text-[color:var(--Neutral-70,#7D7D8D)] text-sm font-medium leading-5 text-center m-auto mt-[12px]">
-                    <img src="/assets/icons/trash.svg" className="w-[16px]"></img>    
-                    { removingBackId ? t("Removing...") : t("Remove") }
-                </Button>
+                { pendingBackUrl
+                  ? <Button type="button" variant={"ghost"} onClick={() => keepOriginal('back')} className="text-[color:var(--Neutral-70,#7D7D8D)] text-sm font-medium leading-5 text-center m-auto mt-[12px]">{t('Keep original')}</Button>
+                  : <>
+                    { editingExisting && <>
+                      <input type="file" id="backIdReplace" className="hidden" accept={CANDIDATE_IMAGE_ACCEPT} onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const formatError = candidateUploadError(file, 'civil_id');
+                        if (formatError) {
+                          alertDialog({ title: t("Invalid File Format"), description: formatError });
+                          e.target.value = '';
+                          return;
+                        }
+                        rememberPreview('back', file);
+                        e.target.value = '';
+                      }} />
+                      <a onClick={() => document.getElementById('backIdReplace')?.click()} className="text-[color:var(--Blue-Tint-Main,#4C70F2)] text-xs font-medium leading-4 mt-[16px] block cursor-pointer text-center">{t('Replace')}</a>
+                    </> }
+                    <Button variant={ "ghost"} disabled={removingBackId} onClick={resetBackId} className="text-[color:var(--Neutral-70,#7D7D8D)] text-sm font-medium leading-5 text-center m-auto mt-[12px]">
+                        <img src="/assets/icons/trash.svg" className="w-[16px]"></img>    
+                        { removingBackId ? t("Removing...") : t("Remove") }
+                    </Button>
+                  </> }
             </div> }
             
         </div> 
@@ -499,8 +789,35 @@ export default function CivilIdPage() {
               maxDate={maxCivilIdExpiryDate}
             />
  
-            <SubmitButton disabled={!form.formState.isValid || loading } 
-              loading={loading}></SubmitButton>
+            {(pendingFrontUrl || pendingBackUrl) &&
+              <p className="text-sm text-[#4B4B61]" role="status">
+                {t('This is a preview. Save changes stores this photo and the expiry date you enter from the new card. Cancel keeps the original photo, ID number, and expiry.')}
+              </p>}
+            {photoSavedNow && !pendingFrontUrl && !pendingBackUrl &&
+              <p className="text-sm text-[#4B4B61]" role="status">
+                {t('This photo is already on your profile. Cancel will not remove it. Enter the ID number and expiry again, then choose Save changes.')}
+              </p>}
+            {editingExisting && !form.formState.isValid &&
+              <div role="alert">
+                {[
+                  form.formState.errors.candidate_civil_expiry_date?.message,
+                  form.formState.errors.candidate_civil_id?.message,
+                  form.formState.errors.candidate_civil_photo_front?.message,
+                  form.formState.errors.candidate_civil_photo_back?.message,
+                ].filter(Boolean).map((reason) => (
+                  <p key={reason} className="text-sm text-destructive">{reason}</p>
+                ))}
+              </div>}
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end sm:items-start gap-3">
+              { editingExisting &&
+                <Button type="button" variant="ghost" className="h-[56px] text-base" onClick={leaveEditor}>
+                  {t('Cancel')}
+                </Button>
+              }
+              <SubmitButton disabled={!form.formState.isValid || loading }
+                loading={loading}
+                label={editingExisting ? t('Save changes') : undefined}></SubmitButton>
+            </div>
             
           </form>
         </Form>

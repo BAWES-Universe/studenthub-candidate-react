@@ -41,7 +41,8 @@ export function Name() {
     };
 
     return (
-        <div className="w-full h-20 justify-start items-center gap-4 inline-flex mt-4">
+        <div className="w-full justify-start items-center gap-4 inline-flex mt-4">
+            <div className="flex flex-col items-center shrink-0">
             <div className="w-20 h-20 relative rounded-[44px] cursor-pointer overflow-hidden" onClick={updatePhotoClicked}>
             { user.candidate_personal_photo && !photoFailed && user.candidate_personal_photo_url
                 ? <img src={personalPhotoSrc(user)} onError={() => {
@@ -49,6 +50,10 @@ export function Name() {
                     setPhotoFailed(true);
                   }} />
                 : <img src={personalPhotoSrc(null)} /> }
+            </div>
+            <button type="button" onClick={updatePhotoClicked} className="mt-1 text-xs font-semibold text-[#4C70F2]">
+                {t('Edit photo')}
+            </button>
             </div>
             <div className="grow shrink basis-0 flex-col justify-start items-start gap-1 inline-flex">
                 <div className="w-full justify-start items-center gap-6 inline-flex">

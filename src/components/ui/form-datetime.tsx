@@ -48,17 +48,16 @@ export function FormDateTimeInput({
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-         
-    let value = form.getValues(name);
+    const value = form.getValues(name);
 
-    if (!value) {
+    if (!value || (value instanceof Date && Number.isNaN(value.getTime()))) {
+      setFormattedValue('');
       return;
     }
 
-    value =  typeof value == 'string' ? 
-      dateTimeFormat(value, 'dd/MM/yyyy') : dateTimeFormat(value.toISOString(), 'dd/MM/yyyy');
-
-    setFormattedValue(value);
+    setFormattedValue(typeof value == 'string'
+      ? dateTimeFormat(value, 'dd/MM/yyyy')
+      : dateTimeFormat(value.toISOString(), 'dd/MM/yyyy'));
 
   }, [form.watch(name)])
   

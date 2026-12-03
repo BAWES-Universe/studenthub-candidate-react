@@ -29,12 +29,18 @@ export async function loadDocumentReminders(list: NoticeList) {
     };
 }
 
-export function activityActionHref(type: number | undefined): string | null {
+export function activityActionHref(type: number | undefined, origin?: 'home' | 'profile'): string | null {
     if (type === 12) {
         return '/personal-photo?fromProfile=1';
     }
 
     if (type === 13) {
+        if (origin === 'home') {
+            return '/civil-id?from=home';
+        }
+        if (origin === 'profile') {
+            return '/civil-id?from=profile';
+        }
         return '/civil-id?fromProfile=1';
     }
 

@@ -10,11 +10,26 @@ const _accountEndpoint = '/account';
  * @returns Candidate
  * load profile details
  */
+export class ProfileSessionError extends Error {
+  constructor() {
+    super('Profile response belonged to a previous sign-in');
+    this.name = 'ProfileSessionError';
+  }
+}
+
+export function profileResponseIsStale(error: unknown) {
+  return error instanceof ProfileSessionError;
+}
+
 export async function profile(): Promise<any> {
   const url = _accountEndpoint + '/profile?expand=candidateLinks,certificates,certificates.exam,certificates.store,certificates.company,candidateTags,' +
     'candidateEducations,candidateEducations.major,candidateEducations.university,' +
     'candidateEducations.degree,isWorking,bank,area,isProfileCompleted,nationality,country,university,candidateSkills,candidateExperiences,totalInterviewScheduled';
+    const tokenAtStart = store.getState().auth.token;
     const response = await axios.get(url);
+    if (store.getState().auth.token !== tokenAtStart) {
+      throw new ProfileSessionError();
+    }
     return response.data;
 }
 
@@ -295,11 +310,17 @@ export async function updateCivilId(civil_id: string): Promise<any> {
  * @param civil_id
  * @param civil_expiry_date
  */
-export async function updateCivilIdAndExpiryDate(civil_id: string, civil_expiry_date: string = ""): Promise<any> {
+export async function updateCivilIdAndExpiryDate(
+  civil_id: string,
+  civil_expiry_date: string = "",
+  photos?: { civil_photo_front?: string; civil_photo_back?: string }
+): Promise<any> {
   const url = `${_accountEndpoint}` + '/update-civil-id-expiry-date';
   const response = await axios.post(url, {
     civil_id: civil_id,
-    civil_expiry_date: civil_expiry_date
+    civil_expiry_date: civil_expiry_date,
+    ...(photos?.civil_photo_front ? { civil_photo_front: photos.civil_photo_front } : {}),
+    ...(photos?.civil_photo_back ? { civil_photo_back: photos.civil_photo_back } : {}),
   });
   return response.data;
 }
@@ -598,11 +619,59 @@ export function getNextRouteToCompleteProfile(user: Candidate | null) {
     return 'objective';
   //} else if (!user.candidate_video) {
   //  return 'video';
-  } else if (!user.candidate_civil_id) {
+  } else if (
+    !user.candidate_civil_id ||
+    !user.candidate_civil_expiry_date ||
+    !user.candidate_civil_photo_front ||
+    !user.candidate_civil_photo_back
+  ) {
     return 'civil-id';
   } else if (!user.candidate_preferred_time) {
     return 'preferred-time';
   } /*else {
     return 'profile';
   }*/
+}
+
+const profileStepLabels: Record<string, string> = {
+  'name': 'your name',
+  'phone-number': 'your phone number',
+  'dob': 'your date of birth',
+  'gender': 'your gender',
+  'nationality': 'your nationality',
+  'area': 'where you live',
+  'educations': 'your education',
+  'skills': 'your skills',
+  'driver-license': 'your driving licence',
+  'personal-photo': 'your profile photo',
+  'about-yourself': 'a short bio',
+  'objective': 'your objective',
+  'civil-id': 'your Civil ID',
+  'preferred-time': 'the best time to contact you',
+};
+
+/**
+ * Plain-language name of the next profile gap, when one is still required.
+ */
+export function describeNextProfileStep(user: Candidate | null) {
+  const route = getNextRouteToCompleteProfile(user);
+  if (!route) {
+    return undefined;
+  }
+  return profileStepLabels[route] || route;
+}
+
+const automaticGuidedRoutes = new Set([
+  'name', 'phone-number', 'dob', 'gender', 'nationality', 'area',
+  'educations', 'skills', 'driver-license', 'personal-photo',
+  'about-yourself', 'preferred-time',
+]);
+
+/**
+ * Registration steps Home may reopen on its own.
+ * Objective stays available through Complete profile, but Home and the logo
+ * must be able to remain on Home for a returning student.
+ */
+export function resumesGuidedRegistration(route: string | null | undefined) {
+  return !!route && automaticGuidedRoutes.has(route);
 }
