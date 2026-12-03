@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, civilRemovalSucceeded, dateForStoredCivilExpiry, kuwaitCalendarDay, retainCivilPhotoKey } from '../src/providers/logged-in/civil-id-display';
+import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, civilRemovalSucceeded, dateForStoredCivilExpiry, dateFromCivilPicker, kuwaitCalendarDay, retainCivilPhotoKey } from '../src/providers/logged-in/civil-id-display';
 
 const bucket = 'http://127.0.0.1:22180/';
 
@@ -81,6 +81,14 @@ describe('civil id save request', () => {
             civil_id: '290101400004',
             civil_expiry_date: '2028-10-14T00:00:00.000Z',
         });
+    });
+});
+
+describe('civil expiry picker', () => {
+    it('keeps the selected calendar day from a late local time', () => {
+        const picked = dateFromCivilPicker('2031-06-17T22:00:00');
+        expect(picked).not.toBeNull();
+        expect(kuwaitCalendarDay(picked as Date)).toBe('2031-06-17');
     });
 });
 

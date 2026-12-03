@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { describeNextProfileStep, profile, removeCivilPhotoBack, removeCivilPhotoFront, updateCivilIdAndExpiryDate, updateCivilPhotoBack, updateCivilPhotoFront } from "@/providers/logged-in/account.service";
 import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, dateForStoredCivilExpiry, kuwaitCalendarDay, retainCivilPhotoKey } from "@/providers/logged-in/civil-id-display";
-import { applyCivilRemoval, runExistingCivilSave } from "@/providers/logged-in/civil-id-save";
+import { applyCivilRemoval, bindCivilReplacementUploads, runExistingCivilSave, userWithoutCivilPhoto } from "@/providers/logged-in/civil-id-save";
 import { store } from "@/store/store";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react";
@@ -47,7 +47,12 @@ export default function CivilIdPage() {
   const [pendingBackUrl, setPendingBackUrl] = useState<string | null>(null);
   const pendingFrontFile = useRef<File | null>(null);
   const pendingBackFile = useRef<File | null>(null);
+  const pendingFrontUrlRef = useRef<string | null>(null);
+  const pendingBackUrlRef = useRef<string | null>(null);
+  const editorActive = useRef(true);
   const savedExpiry = useRef<Date | undefined>(undefined);
+  pendingFrontUrlRef.current = pendingFrontUrl;
+  pendingBackUrlRef.current = pendingBackUrl;
 
   const { user } = useAppSelector(state => state.user);
 
@@ -65,6 +70,18 @@ export default function CivilIdPage() {
   const bucketBase = import.meta.env.VITE_PERMANENT_BUCKET_URL || '';
   const photoUrl = (key?: string | null) => civilPhotoDisplayUrl(key, bucketBase) || undefined;
   
+  useEffect(() => {
+    return () => {
+      editorActive.current = false;
+      if (pendingFrontUrlRef.current) {
+        URL.revokeObjectURL(pendingFrontUrlRef.current);
+      }
+      if (pendingBackUrlRef.current) {
+        URL.revokeObjectURL(pendingBackUrlRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
 
     page('Civil ID Page');
@@ -176,6 +193,9 @@ export default function CivilIdPage() {
   }
 
   function rememberPreview(side: 'front' | 'back', file: File) {
+    if (loading) {
+      return;
+    }
     const url = URL.createObjectURL(file);
     if (side === 'front') {
       if (pendingFrontUrl) {
@@ -196,6 +216,9 @@ export default function CivilIdPage() {
   }
 
   function keepOriginal(side: 'front' | 'back') {
+    if (loading) {
+      return;
+    }
     if (side === 'front') {
       if (pendingFrontUrl) {
         URL.revokeObjectURL(pendingFrontUrl);
@@ -224,31 +247,22 @@ export default function CivilIdPage() {
   async function onSubmit(values: z.infer<typeof formSchema>) {
     setLoading(true);
     const date = kuwaitCalendarDay(values.candidate_civil_expiry_date);
-    let pendingFrontKey: string | undefined;
-    let pendingBackKey: string | undefined;
+    const replacement = bindCivilReplacementUploads({
+      front: editingExisting ? pendingFrontFile.current : null,
+      back: editingExisting ? pendingBackFile.current : null,
+    }, uploadTemp);
 
     try {
       const outcome = await runExistingCivilSave({
         startedToken: store.getState().auth.token,
         currentToken: () => store.getState().auth.token,
-        uploads: [
-          async () => {
-            if (editingExisting && pendingFrontFile.current) {
-              pendingFrontKey = await uploadTemp(pendingFrontFile.current);
-            }
-          },
-          async () => {
-            if (editingExisting && pendingBackFile.current) {
-              pendingBackKey = await uploadTemp(pendingBackFile.current);
-            }
-          },
-        ],
+        uploads: replacement.uploads,
         submit: async () => {
           const request = civilIdEditRequest({
             civilId: values.candidate_civil_id,
             expiryIso: date,
-            pendingFrontKey,
-            pendingBackKey,
+            pendingFrontKey: replacement.keys.front,
+            pendingBackKey: replacement.keys.back,
           });
           return updateCivilIdAndExpiryDate(
             request.civil_id,
@@ -266,8 +280,8 @@ export default function CivilIdPage() {
                 ...user,
                 candidate_civil_id: values.candidate_civil_id,
                 candidate_civil_expiry_date: date,
-                candidate_civil_photo_front: pendingFrontKey || values.candidate_civil_photo_front,
-                candidate_civil_photo_back: pendingBackKey || values.candidate_civil_photo_back,
+                candidate_civil_photo_front: replacement.keys.front || values.candidate_civil_photo_front,
+                candidate_civil_photo_back: replacement.keys.back || values.candidate_civil_photo_back,
               } : user)
             : latest;
 
@@ -294,6 +308,9 @@ export default function CivilIdPage() {
               : t('Your Civil ID details were updated.'),
           });
 
+          if (!editorActive.current) {
+            return;
+          }
           if (origin === 'home') {
             router.push('/home');
           } else if (origin === 'profile') {
@@ -345,10 +362,10 @@ export default function CivilIdPage() {
         form.setValue('candidate_civil_photo_front_url', '');
         form.trigger('candidate_civil_photo_front_url');
 
-        dispatch(setUser({ user: {
-          ...user,
-          candidate_civil_photo_front: null
-        } }));
+        const current = store.getState().user.user;
+        if (current) {
+          dispatch(setUser({ user: userWithoutCivilPhoto(current, 'front') }));
+        }
         toast({ title: t('Civil ID photo removed.') });
       },
     }).finally(() => {
@@ -376,10 +393,10 @@ export default function CivilIdPage() {
         form.setValue('candidate_civil_photo_back_url', '');
         form.trigger('candidate_civil_photo_back_url');
 
-        dispatch(setUser({ user: {
-          ...user,
-          candidate_civil_photo_back: null
-        } }));
+        const current = store.getState().user.user;
+        if (current) {
+          dispatch(setUser({ user: userWithoutCivilPhoto(current, 'back') }));
+        }
         toast({ title: t('Civil ID photo removed.') });
       },
     }).finally(() => {
@@ -787,6 +804,7 @@ export default function CivilIdPage() {
               label="Expiry Date"
               form={form as any}
               maxDate={maxCivilIdExpiryDate}
+              preserveCalendarDay
             />
  
             {(pendingFrontUrl || pendingBackUrl) &&
@@ -810,7 +828,7 @@ export default function CivilIdPage() {
               </div>}
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end sm:items-start gap-3">
               { editingExisting &&
-                <Button type="button" variant="ghost" className="h-[56px] text-base" onClick={leaveEditor}>
+                <Button type="button" variant="ghost" className="h-[56px] text-base" disabled={loading} onClick={leaveEditor}>
                   {t('Cancel')}
                 </Button>
               }

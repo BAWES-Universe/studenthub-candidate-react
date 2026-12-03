@@ -122,7 +122,7 @@ export function PersonalDdetail()   {
     };
 
     const editButton = (onClick: () => void, label = 'Edit') => (
-        <button type="button" onClick={onClick} className="ms-auto shrink-0 text-sm font-semibold text-[#4C70F2] px-1 py-1">
+        <button type="button" onClick={(event) => { event.stopPropagation(); onClick(); }} className="ms-auto shrink-0 text-sm font-semibold text-[#4C70F2] px-1 py-1">
             {t(label)}
         </button>
     );

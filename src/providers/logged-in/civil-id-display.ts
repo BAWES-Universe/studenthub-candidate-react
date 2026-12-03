@@ -76,8 +76,22 @@ export function kuwaitCalendarDay(value: Date): string {
 }
 
 /**
- * A stored Y-m-d shown at Kuwait noon, so refresh keeps the selected day.
+ * A date picker value keeps the calendar day the student selected.
+ * A late local time must not become the next day in Kuwait.
  */
+export function dateFromCivilPicker(value: string | null | undefined): Date | null {
+    if (!value) {
+        return null;
+    }
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+    if (match) {
+        return dateForStoredCivilExpiry(match[1]) ?? null;
+    }
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/** A stored Y-m-d shown at Kuwait noon, so refresh keeps the selected day. */
 export function dateForStoredCivilExpiry(stored: string | null | undefined): Date | undefined {
     if (!stored) {
         return undefined;

@@ -28,7 +28,7 @@ export function ProfileEditActions({
 
     return (
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end sm:items-center gap-3">
-            <Button type="button" variant="ghost" className="h-[56px] text-base" onClick={() => router.push('/profile')}>
+            <Button type="button" variant="ghost" className="h-[56px] text-base" disabled={loading} onClick={() => router.push('/profile')}>
                 {t('Back to Profile')}
             </Button>
             <SubmitButton

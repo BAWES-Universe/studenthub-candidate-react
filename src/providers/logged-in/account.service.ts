@@ -628,9 +628,23 @@ export function getNextRouteToCompleteProfile(user: Candidate | null) {
     return 'civil-id';
   } else if (!user.candidate_preferred_time) {
     return 'preferred-time';
-  } /*else {
+  }   /*else {
     return 'profile';
   }*/
+}
+
+/** Where Complete profile goes. A finished profile stays put. A missing email opens Profile. */
+export function completionRoute(nextRoute: string | undefined): string | null {
+  if (!nextRoute) {
+    return null;
+  }
+  if (nextRoute === 'profile') {
+    return '/profile?fromProfile=1';
+  }
+  if (nextRoute === 'civil-id') {
+    return '/civil-id?from=home';
+  }
+  return '/' + nextRoute;
 }
 
 const profileStepLabels: Record<string, string> = {

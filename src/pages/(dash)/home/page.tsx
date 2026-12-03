@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { useIonRouter, useIonViewWillEnter } from '@ionic/react';
-import { describeNextProfileStep, getNextRouteToCompleteProfile, profile, profileResponseIsStale, resumesGuidedRegistration } from '@/providers/logged-in/account.service';
+import { completionRoute, describeNextProfileStep, getNextRouteToCompleteProfile, profile, profileResponseIsStale, resumesGuidedRegistration } from '@/providers/logged-in/account.service';
 //import { workHistory } from '@/providers/logged-in/candidate.service';
 import AccountStatus from '@/components/app/account-status';
 import { UpdateRequestNotices } from '@/components/app/update-request-notices';
@@ -103,16 +103,11 @@ const HomePage = () => {
  
     const completeProfile = (user: Candidate) => {
         
-        const nextRoute: string | undefined = getNextRouteToCompleteProfile(user);
-
-        if (!nextRoute || nextRoute === 'profile') {
+        const href = completionRoute(getNextRouteToCompleteProfile(user));
+        if (!href) {
             return;
         }
-        if (nextRoute === 'civil-id') {
-            router.push('/civil-id?from=home');
-            return;
-        }
-        router.push('/' + nextRoute);
+        router.push(href);
 
         /*if (!user?.pendingField || user?.pendingField?.length == 0) {
             router.push('/profile');

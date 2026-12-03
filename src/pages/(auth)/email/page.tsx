@@ -13,7 +13,7 @@ import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
 import SubmitButton from "@/components/ui/submit-button";
 import { Button } from "@/components/ui/button";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { RootState, useAppDispatch, useAppSelector } from "@/store/store";
 import { useIonRouter } from "@ionic/react";
 import { createAccount } from "@/providers/auth.service";
@@ -32,6 +32,10 @@ declare let grecaptcha: any;
 export default function EmailPage() {
 
   const [loading, setLoading] = useState(false);
+  const editorActive = useRef(true);
+  useEffect(() => () => {
+    editorActive.current = false;
+  }, []);
   
   const dispatch = useAppDispatch();
   const router = useIonRouter();
@@ -131,7 +135,9 @@ export default function EmailPage() {
           '/verify-email/' + values.email + '?fromProfile=' + fromProfile : 
           '/verify-email/' + values.email;
 
-        router.push(url);
+        if (editorActive.current) {
+          router.push(url);
+        }
 
       } else if (res.operation === 'error') {
 
@@ -192,7 +198,7 @@ export default function EmailPage() {
             /> }
  
             {query.get('fromProfile') &&
-              <Button type="button" variant="ghost" className="h-[56px] text-base" onClick={() => router.push('/profile')}>
+              <Button type="button" variant="ghost" className="h-[56px] text-base" disabled={loading} onClick={() => router.push('/profile')}>
                 {t('Back to Profile')}
               </Button>}
             <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>

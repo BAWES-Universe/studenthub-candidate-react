@@ -12,13 +12,24 @@ interface SubmitButtonProps {
 }
  
 
+export function enterShouldSubmit(event: { key: string; target: EventTarget | null }): boolean {
+    if (event.key !== 'Enter') {
+        return false;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest('button, a')) {
+        return false;
+    }
+    return true;
+}
+
 export default function SubmitButton({ disabled, float = true, loading = false, label, onClick }: SubmitButtonProps) {
 
     const { t } = useTranslation();
 
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Enter' && !disabled) {
+            if (!disabled && enterShouldSubmit(event)) {
                 onClick?.();
             }
         };

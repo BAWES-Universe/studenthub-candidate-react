@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ProfileSessionError } from '../src/providers/logged-in/account.service';
-import { applyCivilRemoval, runExistingCivilSave } from '../src/providers/logged-in/civil-id-save';
+import { applyCivilRemoval, bindCivilReplacementUploads, runExistingCivilSave, userWithoutCivilPhoto } from '../src/providers/logged-in/civil-id-save';
 
 describe('existing civil id save session', () => {
     it('does not submit after the sign-in changes during a delayed upload', async () => {
@@ -131,5 +131,57 @@ describe('existing civil id save session', () => {
         expect(outcome).toBe('stopped');
         expect(cleared).toBe(false);
         expect(failed).toBe(false);
+    });
+
+    it('does not report an upload error after the sign-in changes', async () => {
+        let token: string | null = 'student-a';
+
+        const outcome = await runExistingCivilSave({
+            startedToken: 'student-a',
+            currentToken: () => token,
+            uploads: [async () => {
+                token = 'student-b';
+                throw new Error('upload failed');
+            }],
+            submit: async () => ({ operation: 'success' }),
+            readProfile: async () => ({ candidate_id: 1 }),
+            onSaved: () => undefined,
+        });
+
+        expect(outcome.status).toBe('stopped');
+    });
+
+    it('uploads the photos captured when Save starts', async () => {
+        const captured = {
+            front: new File(['front'], 'front-at-save.png', { type: 'image/png' }),
+            back: null as File | null,
+        };
+        const holder = { ...captured };
+        const plan = bindCivilReplacementUploads(captured, async (file) => file.name);
+        holder.back = new File(['later'], 'back-during-save.png', { type: 'image/png' });
+
+        await plan.uploads[0]();
+        await plan.uploads[1]();
+
+        expect(plan.keys.front).toBe('front-at-save.png');
+        expect(plan.keys.back).toBeUndefined();
+        expect(holder.back?.name).toBe('back-during-save.png');
+    });
+
+    it('keeps both photo removals when they finish out of order', () => {
+        const started = {
+            candidate_civil_photo_front: 'front.png',
+            candidate_civil_photo_back: 'back.png',
+        };
+        const afterFront = userWithoutCivilPhoto(started, 'front');
+        const afterBoth = userWithoutCivilPhoto({
+            ...afterFront,
+            candidate_civil_photo_front: afterFront.candidate_civil_photo_front,
+        }, 'back');
+        const staleBack = userWithoutCivilPhoto(started, 'back');
+
+        expect(afterBoth.candidate_civil_photo_front).toBeNull();
+        expect(afterBoth.candidate_civil_photo_back).toBeNull();
+        expect(staleBack.candidate_civil_photo_front).toBe('front.png');
     });
 });

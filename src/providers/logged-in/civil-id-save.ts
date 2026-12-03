@@ -33,6 +33,9 @@ export async function runExistingCivilSave<T>(deps: {
         try {
             await upload();
         } catch {
+            if (!current()) {
+                return { status: 'stopped' };
+            }
             return { status: 'upload-failed' };
         }
     }
@@ -41,7 +44,15 @@ export async function runExistingCivilSave<T>(deps: {
         return { status: 'stopped' };
     }
 
-    const response = await deps.submit();
+    let response: { operation?: string; message?: unknown };
+    try {
+        response = await deps.submit();
+    } catch (error) {
+        if (!current()) {
+            return { status: 'stopped' };
+        }
+        throw error;
+    }
     if (!current()) {
         return { status: 'stopped' };
     }
@@ -66,6 +77,44 @@ export async function runExistingCivilSave<T>(deps: {
 
     deps.onSaved(profile, usedEnteredValues);
     return { status: 'saved' };
+}
+
+/**
+ * The files chosen when Save starts. A later selection is a different save.
+ */
+export function bindCivilReplacementUploads(
+    files: { front: File | null; back: File | null },
+    upload: (file: File) => Promise<string>,
+): {
+    uploads: Array<() => Promise<void>>;
+    keys: { front?: string; back?: string };
+} {
+    const keys: { front?: string; back?: string } = {};
+    return {
+        keys,
+        uploads: [
+            async () => {
+                if (files.front) {
+                    keys.front = await upload(files.front);
+                }
+            },
+            async () => {
+                if (files.back) {
+                    keys.back = await upload(files.back);
+                }
+            },
+        ],
+    };
+}
+
+export function userWithoutCivilPhoto<T extends {
+    candidate_civil_photo_front?: string | null;
+    candidate_civil_photo_back?: string | null;
+}>(user: T, side: 'front' | 'back'): T {
+    if (side === 'front') {
+        return { ...user, candidate_civil_photo_front: null };
+    }
+    return { ...user, candidate_civil_photo_back: null };
 }
 
 export type CivilRemovalOutcome = 'removed' | 'failed' | 'stopped';
