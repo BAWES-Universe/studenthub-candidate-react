@@ -91,6 +91,24 @@ export function dateFromCivilPicker(value: string | null | undefined): Date | nu
     return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/**
+ * The day shown for a civil expiry. The stored instant is 09:00 UTC on the
+ * selected calendar day, so the label uses that UTC day in every timezone.
+ */
+export function civilExpiryLabel(value: Date | string | null | undefined): string {
+    if (!value) {
+        return '';
+    }
+    const date = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(date.getTime())) {
+        return '';
+    }
+    const day = String(date.getUTCDate()).padStart(2, '0');
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const year = String(date.getUTCFullYear());
+    return `${day}/${month}/${year}`;
+}
+
 /** A stored Y-m-d shown at Kuwait noon, so refresh keeps the selected day. */
 export function dateForStoredCivilExpiry(stored: string | null | undefined): Date | undefined {
     if (!stored) {

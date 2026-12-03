@@ -33,8 +33,11 @@ export default function EmailPage() {
 
   const [loading, setLoading] = useState(false);
   const editorActive = useRef(true);
-  useEffect(() => () => {
-    editorActive.current = false;
+  useEffect(() => {
+    editorActive.current = true;
+    return () => {
+      editorActive.current = false;
+    };
   }, []);
   
   const dispatch = useAppDispatch();

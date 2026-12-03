@@ -15,7 +15,7 @@ import { IonDatetime } from '@ionic/react'
 import { Input } from './input'
 import { Popover, PopoverContent, PopoverTrigger } from './popover'
 import { dateTimeFormat } from '@/utils/common'
-import { dateFromCivilPicker } from '@/providers/logged-in/civil-id-display'
+import { civilExpiryLabel, dateFromCivilPicker } from '@/providers/logged-in/civil-id-display'
 
 
 interface FormInputProps {
@@ -58,11 +58,16 @@ export function FormDateTimeInput({
       return;
     }
 
+    if (preserveCalendarDay) {
+      setFormattedValue(civilExpiryLabel(value));
+      return;
+    }
+
     setFormattedValue(typeof value == 'string'
       ? dateTimeFormat(value, 'dd/MM/yyyy')
       : dateTimeFormat(value.toISOString(), 'dd/MM/yyyy'));
 
-  }, [form.watch(name)])
+  }, [form.watch(name), preserveCalendarDay])
   
   return (
     <FormField

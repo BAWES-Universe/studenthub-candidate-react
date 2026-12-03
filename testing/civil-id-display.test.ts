@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, civilRemovalSucceeded, dateForStoredCivilExpiry, dateFromCivilPicker, kuwaitCalendarDay, retainCivilPhotoKey } from '../src/providers/logged-in/civil-id-display';
+import { civilExpiryLabel, civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, civilRemovalSucceeded, dateForStoredCivilExpiry, dateFromCivilPicker, kuwaitCalendarDay, retainCivilPhotoKey } from '../src/providers/logged-in/civil-id-display';
 
 const bucket = 'http://127.0.0.1:22180/';
 
@@ -89,6 +89,14 @@ describe('civil expiry picker', () => {
         const picked = dateFromCivilPicker('2031-06-17T22:00:00');
         expect(picked).not.toBeNull();
         expect(kuwaitCalendarDay(picked as Date)).toBe('2031-06-17');
+    });
+
+    it('shows the selected day after it is saved and reopened', () => {
+        const picked = dateFromCivilPicker('2031-06-17T09:00:00.000Z');
+        const reopened = dateForStoredCivilExpiry('2031-06-17');
+        expect(civilExpiryLabel(picked)).toBe('17/06/2031');
+        expect(civilExpiryLabel(reopened)).toBe('17/06/2031');
+        expect(civilExpiryLabel(new Date('2031-06-17T09:00:00.000Z'))).toBe('17/06/2031');
     });
 });
 

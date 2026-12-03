@@ -71,6 +71,7 @@ export default function CivilIdPage() {
   const photoUrl = (key?: string | null) => civilPhotoDisplayUrl(key, bucketBase) || undefined;
   
   useEffect(() => {
+    editorActive.current = true;
     return () => {
       editorActive.current = false;
       if (pendingFrontUrlRef.current) {
