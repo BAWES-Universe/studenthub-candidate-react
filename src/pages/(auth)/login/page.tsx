@@ -98,7 +98,7 @@ export default function LoginPage() {
             token: res.unVerifiedToken
           }));
         
-          const url = '/verify-email/' + values.email + '?fromProfile=1';
+          const url = '/verify-email/' + values.email + '?from=login';
           router.push(url);
         } else {
           alertDialog({

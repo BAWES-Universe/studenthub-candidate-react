@@ -1,10 +1,24 @@
-import { profileResponseIsStale } from '@/providers/logged-in/account.service';
+import { ProfileSessionError } from '@/providers/logged-in/account.service';
 
 export type CivilSaveOutcome =
     | { status: 'saved' }
     | { status: 'stopped' }
     | { status: 'upload-failed' }
     | { status: 'rejected'; message: unknown };
+
+export type CivilSaveSource = 'profile' | 'entered' | 'superseded';
+
+let nextCivilSaveId = 0;
+
+/** One id per Save click. An older callback must not replace a newer Civil ID. */
+export function beginCivilSave(): number {
+    nextCivilSaveId += 1;
+    return nextCivilSaveId;
+}
+
+export function civilSaveIsLatest(saveId: number): boolean {
+    return saveId === nextCivilSaveId;
+}
 
 /**
  * An existing student's Civil ID save belongs to the sign-in that started it.
@@ -15,32 +29,38 @@ export type CivilSaveOutcome =
 export async function runExistingCivilSave<T>(deps: {
     startedToken: string | null;
     currentToken: () => string | null;
+    /** False once a newer Save click owns this Civil ID. An older attempt must not start another upload, update, or profile read. */
+    stillOwnsSave?: () => boolean;
     uploads: Array<() => Promise<void>>;
     submit: () => Promise<{ operation?: string; message?: unknown }>;
     readProfile: () => Promise<T>;
-    onSaved: (profile: T | null, usedEnteredValues: boolean) => void;
+    onSaved: (profile: T | null, usedEnteredValues: boolean, source?: CivilSaveSource) => void | Promise<void>;
 }): Promise<CivilSaveOutcome> {
     const current = () => !!deps.startedToken && deps.currentToken() === deps.startedToken;
+    const allowed = () => current() && (!deps.stillOwnsSave || deps.stillOwnsSave());
 
-    if (!current()) {
+    if (!allowed()) {
         return { status: 'stopped' };
     }
 
     for (const upload of deps.uploads) {
-        if (!current()) {
+        if (!allowed()) {
             return { status: 'stopped' };
         }
         try {
             await upload();
         } catch {
-            if (!current()) {
+            if (!allowed()) {
                 return { status: 'stopped' };
             }
             return { status: 'upload-failed' };
         }
+        if (!allowed()) {
+            return { status: 'stopped' };
+        }
     }
 
-    if (!current()) {
+    if (!allowed()) {
         return { status: 'stopped' };
     }
 
@@ -48,12 +68,12 @@ export async function runExistingCivilSave<T>(deps: {
     try {
         response = await deps.submit();
     } catch (error) {
-        if (!current()) {
+        if (!allowed()) {
             return { status: 'stopped' };
         }
         throw error;
     }
-    if (!current()) {
+    if (!allowed()) {
         return { status: 'stopped' };
     }
     if (response.operation !== 'success') {
@@ -62,20 +82,36 @@ export async function runExistingCivilSave<T>(deps: {
 
     let profile: T | null = null;
     let usedEnteredValues = false;
+    let superseded = false;
     try {
         profile = await deps.readProfile();
     } catch (error) {
-        if (!current() || profileResponseIsStale(error)) {
+        if (!allowed()) {
             return { status: 'stopped' };
         }
-        usedEnteredValues = true;
+        if (error instanceof ProfileSessionError && error.reason !== 'superseded') {
+            return { status: 'stopped' };
+        }
+        if (error instanceof ProfileSessionError) {
+            if (!allowed()) {
+                return { status: 'stopped' };
+            }
+            superseded = true;
+        } else {
+            usedEnteredValues = true;
+        }
     }
 
-    if (!current()) {
+    if (!allowed()) {
         return { status: 'stopped' };
     }
 
-    deps.onSaved(profile, usedEnteredValues);
+    if (superseded) {
+        await deps.onSaved(null, false, 'superseded');
+        return { status: 'saved' };
+    }
+
+    await deps.onSaved(profile, usedEnteredValues, usedEnteredValues ? 'entered' : 'profile');
     return { status: 'saved' };
 }
 

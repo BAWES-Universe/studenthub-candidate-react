@@ -17,11 +17,14 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useEffect, useState } from "react";
-import { profile, updateNationalityWithKuwaitiStatus } from "@/providers/logged-in/account.service";
+import { useEffect, useRef, useState } from "react";
+import { profile, reportProfileLoadError, updateNationalityWithKuwaitiStatus } from "@/providers/logged-in/account.service";
+import { motherKuwaitiAnswer, motherKuwaitiQuestionApplies, residenceNationalityName } from "@/providers/logged-in/nationality-question";
 import { errorMessage, langContent, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
@@ -39,20 +42,38 @@ export default function NationalityPage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   const query = useQuery();
  
   let [country, setCountry] = React.useState<Country | undefined>(undefined);
  
   // 1. Define your form.
 
+  const savedMotherAnswer = motherKuwaitiAnswer(user?.candidate_mom_kuwaiti);
+  const areaNationality = residenceNationalityName(user);
+  const questionApplies = motherKuwaitiQuestionApplies({
+    areaNationality,
+    nationality: country?.country_nationality_name_en || user?.nationality?.country_nationality_name_en,
+  });
+  const questionAppliesRef = useRef(questionApplies);
+  questionAppliesRef.current = questionApplies;
+
   const formSchema = z.object({
-    // nationality: z.string().email('Please enter valid nationality'),
     country_id: z.number({
       required_error: t('Please enter valid nationality')
     }).min(1, t('Please enter valid nationality')),
-    candidate_mom_kuwaiti: z.number({
-      required_error: t('Please enter valid nationality')
-    }).min(1, t('Please enter valid nationality')),
+    candidate_mom_kuwaiti: z.number().optional(),
+  }).superRefine((values, ctx) => {
+    if (!questionAppliesRef.current) {
+      return;
+    }
+    if (values.candidate_mom_kuwaiti !== 1 && values.candidate_mom_kuwaiti !== 2) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['candidate_mom_kuwaiti'],
+        message: t('Please choose Yes or No'),
+      });
+    }
   })
 
   const form = useForm<z.infer<typeof formSchema>>({
@@ -60,8 +81,7 @@ export default function NationalityPage() {
     mode: "all",
     defaultValues: {
       country_id: user?.country_id || 84,
-      candidate_mom_kuwaiti: user?.candidate_mom_kuwaiti || 1,
-      // nationality: any
+      candidate_mom_kuwaiti: savedMotherAnswer ?? undefined,
     },
   })
 
@@ -87,11 +107,13 @@ export default function NationalityPage() {
       profile().then(res => {
         dispatch(setUser({ user: res }));
         form.setValue('country_id', res.country_id || 84);
-        form.setValue('candidate_mom_kuwaiti', res.candidate_mom_kuwaiti || 1);
+        form.setValue('candidate_mom_kuwaiti', motherKuwaitiAnswer(res.candidate_mom_kuwaiti) ?? undefined);
         setCountry(res.nationality || {
           country_id: 84,
           country_nationality_name_en: "Kuwaiti"
         });
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -106,22 +128,31 @@ export default function NationalityPage() {
   // 2. Define a submit handler.
   function onSubmit(values: z.infer<typeof formSchema>) {
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
-    updateNationalityWithKuwaitiStatus(values.country_id, values.candidate_mom_kuwaiti).then(res => {
+    const chosen = motherKuwaitiAnswer(values.candidate_mom_kuwaiti);
+    if (questionAppliesRef.current && chosen == null) {
+      setLoading(false);
+      return;
+    }
+    const sent = questionAppliesRef.current ? chosen : (savedMotherAnswer ?? chosen);
+    updateNationalityWithKuwaitiStatus(values.country_id, sent ?? 0).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
 
       if (res.operation == 'success') {
-
-        dispatch(setUser({ user: {
-          ...user,
-          candidate_mom_kuwaiti: values.candidate_mom_kuwaiti,
-          country_id: res.country.country_id,
-          nationality: res.country
-        } }));
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/area');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_mom_kuwaiti: values.candidate_mom_kuwaiti,
+              country_id: res.country.country_id,
+              nationality: res.country
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/area'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -133,16 +164,20 @@ export default function NationalityPage() {
     });
   }
 
-  function onCountryChange(country: any) {
-    form.setValue("country_id", country.country_id);
-    setCountry(country);
-    //form.setValue("nationality", country);
+  function onCountryChange(next: any) {
+    form.setValue("country_id", next.country_id, { shouldValidate: true });
+    questionAppliesRef.current = motherKuwaitiQuestionApplies({
+      areaNationality,
+      nationality: next?.country_nationality_name_en,
+    });
+    setCountry(next);
+    form.trigger();
   }
 
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-      { !query.get('fromProfile') && <OnboardProgress arrProgress={[77, 0, 0]}></OnboardProgress> }
+      { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[77, 0, 0]}></OnboardProgress> }
 
       <h5 className="mt-[102px] mb-[40px] text-center text-[40px] font-bold leading-[56px]">
         {t("Tell us more about your nationality")}
@@ -155,7 +190,7 @@ export default function NationalityPage() {
             required={true}
             onSelect={(country) => onCountryChange(country)}></NationalityInput>
           
-          <p className="text-[color:var(--Neutral-95,#23233D)] text-lg font-semibold leading-7 mb-[0]">
+          {questionApplies && <p className="text-[color:var(--Neutral-95,#23233D)] text-lg font-semibold leading-7 mb-[0]">
             {t("Is your mother Kuwaiti?")}
 
             <Popover>
@@ -173,11 +208,14 @@ export default function NationalityPage() {
               </PopoverContent>
 
             </Popover>
-          </p>
+          </p>}
 
-          <RadioGroup 
-            onValueChange={(value) => form.setValue('candidate_mom_kuwaiti', parseInt(value))} 
-            defaultValue={form.getValues('candidate_mom_kuwaiti')?.toString()} 
+          {questionApplies && <RadioGroup 
+            onValueChange={(value) => {
+              form.setValue('candidate_mom_kuwaiti', parseInt(value), { shouldValidate: true });
+              form.trigger('candidate_mom_kuwaiti');
+            }} 
+            value={motherKuwaitiAnswer(form.watch('candidate_mom_kuwaiti'))?.toString()} 
             className="mt-[0]" 
             dir={i18n.language == 'ar' ? 'rtl' : 'ltr'}
           >
@@ -189,7 +227,7 @@ export default function NationalityPage() {
               <RadioGroupItem value="2" id="option-two" className="mx-1" />
               <Label htmlFor="option-two">{t("No")}</Label>
             </div>
-          </RadioGroup>
+          </RadioGroup>}
 
           <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
         </form>

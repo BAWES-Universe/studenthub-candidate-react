@@ -12,10 +12,12 @@ import {
 import OnboardFooter from "@/components/on-board/layout/footer";
 import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
-import { profile, updateProfilePhoto } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updateProfilePhoto } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react";
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { uploadFileToTempS3 } from "@/providers/logged-in/aws.service";
 import { CANDIDATE_IMAGE_ACCEPT, candidateUploadError } from "@/providers/logged-in/temp-upload";
@@ -43,6 +45,7 @@ export default function PersonalPhotoPage() {
 
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   const query = useQuery();
 
   const { t } = useTranslation();
@@ -90,6 +93,8 @@ export default function PersonalPhotoPage() {
         form.setValue('candidate_personal_photo_url', res.candidate_personal_photo_url || "");
         setPhotoPreviewFailed(false);
 
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -122,33 +127,28 @@ export default function PersonalPhotoPage() {
     const isSamePhoto = form.getValues().candidate_personal_photo == user.candidate_personal_photo;
 
     if (isSamePhoto) {
-      if (query.get('fromProfile'))
-        router.push('/profile');
-      else
-        router.push('/about-yourself');
+      afterSavedProfileStep(router, query, '/about-yourself');
 
       setLoading(false);
       return;
     }
 
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
     updateProfilePhoto(values.candidate_personal_photo).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          
-          //user.candidate_personal_photo = res.candidate_personal_photo;
-
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_personal_photo: res.candidate_personal_photo,
-            candidate_personal_photo_url: res.candidate_personal_photo_url
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/about-yourself');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_personal_photo: res.candidate_personal_photo,
+              candidate_personal_photo_url: res.candidate_personal_photo_url
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/about-yourself'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -174,7 +174,7 @@ export default function PersonalPhotoPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 100, 24]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 100, 24]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-[8px] text-center text-[40px] font-bold leading-[56px]">
           {t("Show us what you look like")}

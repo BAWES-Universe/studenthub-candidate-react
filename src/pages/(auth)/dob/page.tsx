@@ -14,10 +14,12 @@ import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
 import { setUser } from "@/store/slices/userSlice";
 import { errorMessage, useQuery } from "@/utils/common";
-import { profile, updateBirthDate } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updateBirthDate } from "@/providers/logged-in/account.service";
 import { useAppSelector } from "@/store/store";
-import { useAppDispatch } from "@/store/store";
+import { store, useAppDispatch } from "@/store/store";
 import { IonDatetime, useIonRouter } from "@ionic/react";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
@@ -32,6 +34,7 @@ export default function DobPage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   // 1. Define your form.
 
   let query = useQuery();
@@ -78,6 +81,8 @@ export default function DobPage() {
       profile().then(res => {
         dispatch(setUser({ user: res }));
         form.setValue('candidate_birth_date', res.candidate_birth_date || "");
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -88,21 +93,22 @@ export default function DobPage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     updateBirthDate(values.candidate_birth_date.toISOString()).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_birth_date: values.candidate_birth_date.toISOString()
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/gender');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_birth_date: values.candidate_birth_date.toISOString()
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/gender'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -117,7 +123,7 @@ export default function DobPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[55, 0, 0]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[55, 0, 0]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-[40px] text-center text-[40px] font-bold leading-[56px]">
             {t("When were you born?")}

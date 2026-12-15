@@ -2,6 +2,8 @@ import { Observable } from "@reduxjs/toolkit";
 import axios from "@/providers/AxiosService";
 import { store } from "@/store/store";
 import { Candidate } from "@/models/candidate";
+import { motherKuwaitiAnswer, motherKuwaitiQuestionApplies, residenceNationalityName } from "@/providers/logged-in/nationality-question";
+import { beginProfileRead, profileReadIsCurrent, profileRevisionNow, type EditorRequestMark } from "@/providers/logged-in/profile-step";
 //import { useSelector } from "react-redux";
 
 const _accountEndpoint = '/account';
@@ -11,9 +13,14 @@ const _accountEndpoint = '/account';
  * load profile details
  */
 export class ProfileSessionError extends Error {
-  constructor() {
-    super('Profile response belonged to a previous sign-in');
+  readonly reason: 'sign-in' | 'superseded';
+
+  constructor(reason: 'sign-in' | 'superseded' = 'sign-in') {
+    super(reason === 'sign-in'
+      ? 'Profile response belonged to a previous sign-in'
+      : 'Profile response was superseded');
     this.name = 'ProfileSessionError';
+    this.reason = reason;
   }
 }
 
@@ -21,16 +28,49 @@ export function profileResponseIsStale(error: unknown) {
   return error instanceof ProfileSessionError;
 }
 
+/** A stale sign-in is ignored. A network or server failure is reported on its own. */
+export function reportProfileLoadError(error: unknown) {
+  if (!profileResponseIsStale(error)) {
+    console.error(error);
+  }
+}
+
 export async function profile(): Promise<any> {
   const url = _accountEndpoint + '/profile?expand=candidateLinks,certificates,certificates.exam,certificates.store,certificates.company,candidateTags,' +
     'candidateEducations,candidateEducations.major,candidateEducations.university,' +
     'candidateEducations.degree,isWorking,bank,area,isProfileCompleted,nationality,country,university,candidateSkills,candidateExperiences,totalInterviewScheduled';
+    const ticket = beginProfileRead();
     const tokenAtStart = store.getState().auth.token;
-    const response = await axios.get(url);
-    if (store.getState().auth.token !== tokenAtStart) {
-      throw new ProfileSessionError();
+    const revisionAtStart = profileRevisionNow();
+    const staleReason = (): 'sign-in' | 'superseded' | null => {
+      if (store.getState().auth.token !== tokenAtStart) {
+        return 'sign-in';
+      }
+      if (!profileReadIsCurrent(ticket) || profileRevisionNow() !== revisionAtStart) {
+        return 'superseded';
+      }
+      return null;
+    };
+    try {
+      const response = await axios.get(url, {
+        profileReadTicket: ticket,
+        profileRevision: revisionAtStart,
+      } as any);
+      const reason = staleReason();
+      if (reason) {
+        throw new ProfileSessionError(reason);
+      }
+      return response.data;
+    } catch (error) {
+      if (error instanceof ProfileSessionError) {
+        throw error;
+      }
+      const reason = staleReason();
+      if (reason) {
+        throw new ProfileSessionError(reason);
+      }
+      throw error;
     }
-    return response.data;
 }
 
 /**
@@ -93,18 +133,18 @@ export async function updateSkills(params: any): Promise<any> {
 /**
  * remove civol id front photo
  */
-export async function removeCivilPhotoFront(): Promise<any> {
+export async function removeCivilPhotoFront(request?: { ownedSessionToken: string | null }): Promise<any> {
   const url = `${_accountEndpoint}` + '/remove-civil-photo-front';
-  const response = await axios.delete(url);
+  const response = await axios.delete(url, request as any);
   return response.data;
 }
 
 /**
  * remove civol id back photo
  */
-export async function   removeCivilPhotoBack(): Promise<any> {
+export async function   removeCivilPhotoBack(request?: { ownedSessionToken: string | null }): Promise<any> {
   const url = `${_accountEndpoint}` + '/remove-civil-photo-back';
-  const response = await axios.delete(url);
+  const response = await axios.delete(url, request as any);
   return response.data;
 }
 
@@ -167,9 +207,9 @@ export async function changePassword(oldPassword: string, newPassword: string): 
  * Update email address 
  * @param email string 
  */
-export async function updateEmail(email: string): Promise<any> {
+export async function updateEmail(email: string, config?: object): Promise<any> {
   const url = `${_accountEndpoint}` + '/update-email';
-  const response = await axios.post(url, { email: email });
+  const response = await axios.post(url, { email: email }, config);
   return response.data;
 }
 
@@ -240,11 +280,14 @@ export async function updateIntro(intro: string): Promise<any> {
  * update objective
  * @param objective string
  */
-export async function updateObjective(objective: string): Promise<any> {
+export async function updateObjective(
+  objective: string,
+  request?: { editorRequest: EditorRequestMark; ownedSessionToken: string | null },
+): Promise<any> {
   const url = `${_accountEndpoint}` + '/update-objective';
   const response = await axios.post(url, {
     objective: objective
-  });
+  }, request as any);
   return response.data;
 }
 
@@ -313,7 +356,8 @@ export async function updateCivilId(civil_id: string): Promise<any> {
 export async function updateCivilIdAndExpiryDate(
   civil_id: string,
   civil_expiry_date: string = "",
-  photos?: { civil_photo_front?: string; civil_photo_back?: string }
+  photos?: { civil_photo_front?: string; civil_photo_back?: string },
+  request?: { ownedSessionToken: string | null },
 ): Promise<any> {
   const url = `${_accountEndpoint}` + '/update-civil-id-expiry-date';
   const response = await axios.post(url, {
@@ -321,7 +365,7 @@ export async function updateCivilIdAndExpiryDate(
     civil_expiry_date: civil_expiry_date,
     ...(photos?.civil_photo_front ? { civil_photo_front: photos.civil_photo_front } : {}),
     ...(photos?.civil_photo_back ? { civil_photo_back: photos.civil_photo_back } : {}),
-  });
+  }, request as any);
   return response.data;
 }
 
@@ -414,11 +458,14 @@ export async function updateBirthDate(birth_date: string): Promise<any> {
  * update back image of civil id
  * @param civil_photo_back 
  */
-export async function updateCivilPhotoBack(civil_photo_back: string): Promise<any> {
+export async function updateCivilPhotoBack(
+  civil_photo_back: string,
+  request?: { ownedSessionToken: string | null },
+): Promise<any> {
   const url = `${_accountEndpoint}` + '/update-civil-photo-back';
   const response = await axios.post(url, {
     civil_photo_back: civil_photo_back
-  });
+  }, request as any);
   return response.data;
 }
 
@@ -426,11 +473,14 @@ export async function updateCivilPhotoBack(civil_photo_back: string): Promise<an
  * update front image of civil id
  * @param civil_photo_front 
  */
-export async function updateCivilPhotoFront(civil_photo_front: string): Promise<any> {
+export async function updateCivilPhotoFront(
+  civil_photo_front: string,
+  request?: { ownedSessionToken: string | null },
+): Promise<any> {
   const url = `${_accountEndpoint}` + '/update-civil-photo-front';
   const response = await axios.post(url, {
     civil_photo_front: civil_photo_front
-  });
+  }, request as any);
   return response.data;
 }
 
@@ -583,68 +633,159 @@ export async function validatePassword(params: any): Promise<any> {
   return response.data;
 }
 
-/**
- * get next route to complete profile
- * @returns string
- */
-export function getNextRouteToCompleteProfile(user: Candidate | null) {
+const pendingFieldRoutes: Record<string, string> = {
+  country: 'nationality',
+  name: 'name',
+  'Name Arabic': 'name',
+  gender: 'gender',
+  objective: 'objective',
+  'personal photo': 'personal-photo',
+  email: 'email',
+  phone: 'phone-number',
+  'birth date': 'dob',
+  'civil id': 'civil-id',
+  'civil expiry date': 'civil-id',
+  'civil photo front': 'civil-id',
+  'civil photo back': 'civil-id',
+  'driving license': 'driver-license',
+  location: 'area',
+  candidate_mom_kuwaiti: 'nationality',
+  education: 'educations',
+  skill: 'skills',
+};
 
-  if (!user || !user.candidate_email) {
-    return 'profile';
+function profileIsMarkedComplete(user: Candidate) {
+  const flag = user.isProfileCompleted as unknown;
+  return flag === true || flag === 1 || flag === '1';
+}
+
+function profileIsMarkedIncomplete(user: Candidate) {
+  const flag = user.isProfileCompleted as unknown;
+  return flag === false || flag === 0 || flag === '0';
+}
+
+function pendingFieldList(value: unknown): string[] | null {
+  if (value == null) {
+    return null;
   }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item != null && String(item).trim() !== '')
+      .map((item) => String(item));
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return [];
+    }
+    return trimmed.split(',').map((item) => item.trim()).filter(Boolean);
+  }
+  return null;
+}
 
+function localCompletionRoute(user: Candidate) {
+  if (!user.candidate_email) {
+    return 'email';
+  }
+  if (!user.country_id && !user.nationality) {
+    return 'nationality';
+  }
   if (!user.candidate_name || !user.candidate_name_ar) {
     return 'name';
-  } else if (!user.candidate_phone) {
-    return 'phone-number';
-  } else if (!user.candidate_birth_date) {
-    return 'dob';
-  } else if (!user.candidate_gender) {
+  }
+  if (!user.candidate_gender) {
     return 'gender';
-  } else if (!user.nationality) {
-    return 'nationality';
-  } else if (!user.area) {
-    return 'area';
-  } else if (!user.candidateEducations || user.candidateEducations.length == 0) {
-    return 'educations';
-  } else if (!user.candidateSkills || user.candidateSkills.length == 0) {
-    return 'skills';
-  } else if (!user.candidate_driving_license) {
-    return 'driver-license';
-  } else if (!user.candidate_personal_photo) {
-    return 'personal-photo';
-  } else if (!user.candidate_intro) {
-    return 'about-yourself';
-  } else if (!user.candidate_objective) {
+  }
+  if (!user.candidate_objective) {
     return 'objective';
-  //} else if (!user.candidate_video) {
-  //  return 'video';
-  } else if (
+  }
+  if (!user.candidate_personal_photo) {
+    return 'personal-photo';
+  }
+  if (!user.candidate_phone) {
+    return 'phone-number';
+  }
+  if (!user.candidate_birth_date) {
+    return 'dob';
+  }
+  if (
     !user.candidate_civil_id ||
     !user.candidate_civil_expiry_date ||
     !user.candidate_civil_photo_front ||
     !user.candidate_civil_photo_back
   ) {
     return 'civil-id';
-  } else if (!user.candidate_preferred_time) {
-    return 'preferred-time';
-  }   /*else {
-    return 'profile';
-  }*/
+  }
+  if (!user.candidate_driving_license) {
+    return 'driver-license';
+  }
+  const area = user.area as { area_uuid?: string; country?: { country_nationality_name_en?: string } } | undefined;
+  if (!area && !user.candidate_area_uuid && !user.candidate_latitude && !user.candidate_longitude) {
+    return 'area';
+  }
+  if (motherKuwaitiQuestionApplies({
+    areaNationality: residenceNationalityName(user),
+    nationality: user.nationality?.country_nationality_name_en,
+  }) && !motherKuwaitiAnswer(user.candidate_mom_kuwaiti)) {
+    return 'nationality';
+  }
+  if (!user.candidateEducations || user.candidateEducations.length === 0) {
+    return 'educations';
+  }
+  if (!user.candidateSkills || user.candidateSkills.length === 0) {
+    return 'skills';
+  }
+  return undefined;
 }
 
-/** Where Complete profile goes. A finished profile stays put. A missing email opens Profile. */
-export function completionRoute(nextRoute: string | undefined): string | null {
-  if (!nextRoute) {
-    return null;
+/**
+ * Next required detail, using the backend pendingField list when the profile
+ * response includes one. Bio and preferred contact time stay editable and are
+ * not required for completion. An unknown gap opens Profile for review.
+ */
+export function getNextRouteToCompleteProfile(user: Candidate | null) {
+  if (!user) {
+    return 'profile';
   }
-  if (nextRoute === 'profile') {
-    return '/profile?fromProfile=1';
+  if (profileIsMarkedComplete(user)) {
+    return undefined;
+  }
+
+  const pending = pendingFieldList(user.pendingField);
+  if (user.pendingField != null && pending == null) {
+    return 'profile';
+  }
+  if (pending) {
+    if (pending.length === 0) {
+      return profileIsMarkedIncomplete(user) ? 'profile' : undefined;
+    }
+    return pendingFieldRoutes[pending[0]] || 'profile';
+  }
+
+  const local = localCompletionRoute(user);
+  if (local) {
+    return local;
+  }
+  if (profileIsMarkedIncomplete(user)) {
+    return 'profile';
+  }
+  return undefined;
+}
+
+/**
+ * Where Complete profile goes.
+ * A known gap opens that one step and returns to Home (`from=home`).
+ * Civil ID keeps its own editor URL.
+ * When the profile is incomplete but no step matches, Profile is the fallback.
+ */
+export function completionRoute(nextRoute: string | undefined): string {
+  if (!nextRoute || nextRoute === 'profile') {
+    return '/profile';
   }
   if (nextRoute === 'civil-id') {
     return '/civil-id?from=home';
   }
-  return '/' + nextRoute;
+  return '/' + nextRoute + '?from=home';
 }
 
 const profileStepLabels: Record<string, string> = {
@@ -669,23 +810,16 @@ const profileStepLabels: Record<string, string> = {
  */
 export function describeNextProfileStep(user: Candidate | null) {
   const route = getNextRouteToCompleteProfile(user);
-  if (!route) {
+  if (!route || route === 'profile') {
     return undefined;
   }
-  return profileStepLabels[route] || route;
+  return profileStepLabels[route];
 }
 
-const automaticGuidedRoutes = new Set([
-  'name', 'phone-number', 'dob', 'gender', 'nationality', 'area',
-  'educations', 'skills', 'driver-license', 'personal-photo',
-  'about-yourself', 'preferred-time',
-]);
-
 /**
- * Registration steps Home may reopen on its own.
- * Objective stays available through Complete profile, but Home and the logo
- * must be able to remain on Home for a returning student.
+ * Home does not reopen a registration step on its own.
+ * A verified student can stay on Home and use Complete profile for the next gap.
  */
-export function resumesGuidedRegistration(route: string | null | undefined) {
-  return !!route && automaticGuidedRoutes.has(route);
+export function resumesGuidedRegistration(_route: string | null | undefined) {
+  return false;
 }

@@ -15,12 +15,14 @@ import SubmitButton from "@/components/ui/submit-button";
 import { Button } from "@/components/ui/button";
 
 import { Suspense, useEffect, useRef, useState } from "react";
-import { describeNextProfileStep, profile, removeCivilPhotoBack, removeCivilPhotoFront, updateCivilIdAndExpiryDate, updateCivilPhotoBack, updateCivilPhotoFront } from "@/providers/logged-in/account.service";
+import { describeNextProfileStep, profile, ProfileSessionError, reportProfileLoadError, removeCivilPhotoBack, removeCivilPhotoFront, updateCivilIdAndExpiryDate, updateCivilPhotoBack, updateCivilPhotoFront } from "@/providers/logged-in/account.service";
 import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, dateForStoredCivilExpiry, kuwaitCalendarDay, retainCivilPhotoKey } from "@/providers/logged-in/civil-id-display";
-import { applyCivilRemoval, bindCivilReplacementUploads, runExistingCivilSave, userWithoutCivilPhoto } from "@/providers/logged-in/civil-id-save";
+import { applyCivilRemoval, beginCivilSave, bindCivilReplacementUploads, civilSaveIsLatest, runExistingCivilSave, userWithoutCivilPhoto } from "@/providers/logged-in/civil-id-save";
+import { editorVisitIsCurrent, leaveProfileStep } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import { store } from "@/store/store";
 import { errorMessage, useQuery } from "@/utils/common";
-import { useIonRouter } from "@ionic/react";
+import { useIonRouter, useIonViewWillEnter } from "@ionic/react";
 import { useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { uploadFileToTempS3 } from "@/providers/logged-in/aws.service";
@@ -43,6 +45,9 @@ export default function CivilIdPage() {
   const [frontPreviewFailed, setFrontPreviewFailed] = useState(false);
   const [backPreviewFailed, setBackPreviewFailed] = useState(false);
   const [photoSavedNow, setPhotoSavedNow] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [profileStatus, setProfileStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const reconcileAttempts = useRef(0);
   const [pendingFrontUrl, setPendingFrontUrl] = useState<string | null>(null);
   const [pendingBackUrl, setPendingBackUrl] = useState<string | null>(null);
   const pendingFrontFile = useRef<File | null>(null);
@@ -51,6 +56,16 @@ export default function CivilIdPage() {
   const pendingBackUrlRef = useRef<string | null>(null);
   const editorActive = useRef(true);
   const savedExpiry = useRef<Date | undefined>(undefined);
+  const savedCard = useRef({ id: '', front: '', back: '' });
+  const openedSession = useRef({
+    token: store.getState().auth.token,
+    candidateId: store.getState().user.user?.candidate_id ?? null,
+  });
+  const profileLoad = useRef(0);
+  const profileReady = useRef(false);
+  const onEnter = useRef<() => void>(() => undefined);
+  const editorVisit = useEditorVisit();
+  const openedVisit = useRef(0);
   pendingFrontUrlRef.current = pendingFrontUrl;
   pendingBackUrlRef.current = pendingBackUrl;
 
@@ -70,6 +85,14 @@ export default function CivilIdPage() {
   const bucketBase = import.meta.env.VITE_PERMANENT_BUCKET_URL || '';
   const photoUrl = (key?: string | null) => civilPhotoDisplayUrl(key, bucketBase) || undefined;
   
+  useIonViewWillEnter(() => {
+    onEnter.current();
+  });
+
+  useEffect(() => {
+    openedVisit.current = editorVisit.current;
+  }, []);
+
   useEffect(() => {
     editorActive.current = true;
     return () => {
@@ -153,44 +176,197 @@ export default function CivilIdPage() {
     },
   });
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
+  function rememberSavedCard(record: {
+    candidate_civil_id?: string | null;
+    candidate_civil_expiry_date?: string | null;
+    candidate_civil_photo_front?: string | null;
+    candidate_civil_photo_back?: string | null;
+  }) {
+    savedExpiry.current = dateForStoredCivilExpiry(record.candidate_civil_expiry_date);
+    savedCard.current = {
+      id: record.candidate_civil_id || '',
+      front: record.candidate_civil_photo_front || '',
+      back: record.candidate_civil_photo_back || '',
+    };
+  }
 
-    profile().then(async res => {
-      if (!active) {
+  function savedCardForThisStudent() {
+    const state = store.getState();
+    const current = state.user.user;
+    if (!current || state.auth.token !== openedSession.current.token) {
+      return null;
+    }
+    const openedId = openedSession.current.candidateId;
+    if (openedId != null && current.candidate_id != null && String(openedId) !== String(current.candidate_id)) {
+      return null;
+    }
+    return current;
+  }
+
+  function writeSavedCard(side: 'front' | 'back' | 'both', card: {
+    candidate_civil_id?: string | null;
+    candidate_civil_expiry_date?: string | null;
+    candidate_civil_photo_front?: string | null;
+    candidate_civil_photo_back?: string | null;
+  }) {
+    if (side === 'front' || side === 'both') {
+      form.setValue('candidate_civil_photo_front', card.candidate_civil_photo_front || '');
+      form.setValue('candidate_civil_photo_front_url', photoUrl(card.candidate_civil_photo_front) ?? null);
+    }
+    if (side === 'back' || side === 'both') {
+      form.setValue('candidate_civil_photo_back', card.candidate_civil_photo_back || '');
+      form.setValue('candidate_civil_photo_back_url', photoUrl(card.candidate_civil_photo_back) ?? null);
+    }
+    if (side === 'both') {
+      form.setValue('candidate_civil_id', card.candidate_civil_id || '');
+      form.setValue('candidate_civil_expiry_date', dateForStoredCivilExpiry(card.candidate_civil_expiry_date) as never);
+    }
+  }
+
+  function currentSignIn() {
+    const state = store.getState();
+    return {
+      token: state.auth.isAuthenticated ? (state.auth.token ?? null) : null,
+      candidateId: state.user.user?.candidate_id ?? null,
+    };
+  }
+
+  function signInChanged(next = currentSignIn()) {
+    const opened = openedSession.current;
+    if ((opened.token ?? null) !== (next.token ?? null)) {
+      return true;
+    }
+    return opened.candidateId != null && next.candidateId != null && String(opened.candidateId) !== String(next.candidateId);
+  }
+
+  function stillOwner(owner: { token: string | null; candidateId: unknown }) {
+    const now = currentSignIn();
+    if (!owner.token || now.token !== owner.token) {
+      return false;
+    }
+    return !(owner.candidateId != null && now.candidateId != null && String(owner.candidateId) !== String(now.candidateId));
+  }
+
+  function dropDraft() {
+    if (pendingFrontUrlRef.current) {
+      URL.revokeObjectURL(pendingFrontUrlRef.current);
+    }
+    if (pendingBackUrlRef.current) {
+      URL.revokeObjectURL(pendingBackUrlRef.current);
+    }
+    pendingFrontFile.current = null;
+    pendingBackFile.current = null;
+    setPendingFrontUrl(null);
+    setPendingBackUrl(null);
+    savedExpiry.current = undefined;
+    savedCard.current = { id: '', front: '', back: '' };
+    profileReady.current = false;
+    setProfileStatus('loading');
+    form.reset({
+      candidate_civil_id: '',
+      candidate_civil_expiry_date: undefined as never,
+      candidate_civil_photo_front: '',
+      candidate_civil_photo_back: '',
+      candidate_civil_photo_front_url: null,
+      candidate_civil_photo_back_url: null,
+    });
+  }
+
+  function loadOwnedProfile() {
+    const loadId = ++profileLoad.current;
+    const owner = currentSignIn();
+    if (!owner.token) {
+      profileReady.current = false;
+      setProfileStatus('failed');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setProfileStatus('loading');
+    profile().then(async (res) => {
+      if (loadId !== profileLoad.current || !stillOwner(owner)) {
         return;
       }
+      reconcileAttempts.current = 0;
       dispatch(setUser({ user: res }));
       setFrontPreviewFailed(false);
       setBackPreviewFailed(false);
-      savedExpiry.current = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
+      rememberSavedCard(res);
       if (pendingFrontFile.current || pendingBackFile.current) {
+        profileReady.current = true;
+        setProfileStatus('ready');
         return;
       }
-      form.setValue('candidate_civil_id', res.candidate_civil_id || "");
-      const storedExpiry = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
-      if (storedExpiry) {
-        form.setValue('candidate_civil_expiry_date', storedExpiry);
-      }
-      form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back || "");
-      form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front || "");
+      form.setValue('candidate_civil_id', res.candidate_civil_id || '');
+      form.setValue('candidate_civil_expiry_date', dateForStoredCivilExpiry(res.candidate_civil_expiry_date) as never);
+      form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back || '');
+      form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front || '');
       form.setValue('candidate_civil_photo_back_url', photoUrl(res.candidate_civil_photo_back) ?? null);
       form.setValue('candidate_civil_photo_front_url', photoUrl(res.candidate_civil_photo_front) ?? null);
       await form.trigger();
+      profileReady.current = true;
+      setProfileStatus('ready');
+    }).catch((error) => {
+      if (loadId !== profileLoad.current || !stillOwner(owner)) {
+        return;
+      }
+      if (error instanceof ProfileSessionError && error.reason === 'sign-in') {
+        return;
+      }
+      if (error instanceof ProfileSessionError && error.reason === 'superseded') {
+        if (profileReady.current) {
+          return;
+        }
+        if (reconcileAttempts.current < 1) {
+          reconcileAttempts.current += 1;
+          loadOwnedProfile();
+          return;
+        }
+      } else {
+        reportProfileLoadError(error);
+      }
+      profileReady.current = false;
+      setProfileStatus('failed');
     }).finally(() => {
-      if (active) {
+      if (loadId === profileLoad.current) {
         setLoading(false);
       }
     });
+  }
 
+  onEnter.current = () => {
+    const next = currentSignIn();
+    const visit = editorVisit.current;
+    if (signInChanged(next)) {
+      dropDraft();
+      setSaving(false);
+      openedSession.current = next;
+      if (next.token) {
+        loadOwnedProfile();
+      } else {
+        setLoading(false);
+      }
+    } else if (openedVisit.current && openedVisit.current !== visit) {
+      setLoading(false);
+      setSaving(false);
+    }
+    openedVisit.current = visit;
+  };
+
+  useEffect(() => {
+    loadOwnedProfile();
     return () => {
-      active = false;
+      profileLoad.current += 1;
     };
   }, []);
 
+  function retryProfile() {
+    reconcileAttempts.current = 0;
+    loadOwnedProfile();
+  }
+
   function leaveEditor() {
-    router.push(origin === 'home' ? '/home' : '/profile');
+    leaveProfileStep(router, origin === 'home' ? '/home' : '/profile');
   }
 
   function rememberPreview(side: 'front' | 'back', file: File) {
@@ -233,9 +409,16 @@ export default function CivilIdPage() {
       pendingBackFile.current = null;
       setPendingBackUrl(null);
     }
-    if (!pendingFrontFile.current && !pendingBackFile.current && savedExpiry.current) {
-      form.setValue('candidate_civil_expiry_date', savedExpiry.current);
-      form.trigger('candidate_civil_expiry_date');
+    const current = savedCardForThisStudent();
+    if (!profileReady.current || !current) {
+      return;
+    }
+    rememberSavedCard(current);
+    if (!pendingFrontFile.current && !pendingBackFile.current) {
+      writeSavedCard('both', current);
+      form.trigger();
+    } else {
+      writeSavedCard(side, current);
     }
   }
 
@@ -246,17 +429,134 @@ export default function CivilIdPage() {
   }
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
-    setLoading(true);
+    if (!profileReady.current || !savedCardForThisStudent()) {
+      return;
+    }
+    setSaving(true);
+    const saveId = beginCivilSave();
+    const visitAtSave = editorVisit.current;
+    const startedToken = store.getState().auth.token;
     const date = kuwaitCalendarDay(values.candidate_civil_expiry_date);
+    const capturedFront = pendingFrontFile.current;
+    const capturedBack = pendingBackFile.current;
     const replacement = bindCivilReplacementUploads({
-      front: editingExisting ? pendingFrontFile.current : null,
-      back: editingExisting ? pendingBackFile.current : null,
+      front: editingExisting ? capturedFront : null,
+      back: editingExisting ? capturedBack : null,
     }, uploadTemp);
+
+    const enteredRecord = () => {
+      const currentUser = store.getState().user.user || user;
+      if (!currentUser) {
+        return null;
+      }
+      return {
+        ...currentUser,
+        candidate_civil_id: values.candidate_civil_id,
+        candidate_civil_expiry_date: date,
+        candidate_civil_photo_front: replacement.keys.front ?? currentUser.candidate_civil_photo_front,
+        candidate_civil_photo_back: replacement.keys.back ?? currentUser.candidate_civil_photo_back,
+      };
+    };
+
+    const saveStillOwnsScreen = () => civilSaveIsLatest(saveId)
+      && store.getState().auth.token === startedToken
+      && editorVisitIsCurrent(window.location.pathname, visitAtSave)
+      && editorActive.current;
+
+    const showStoredCard = () => {
+      if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+        return;
+      }
+      if (!editorVisitIsCurrent(window.location.pathname, visitAtSave) || !editorActive.current) {
+        const remembered = savedCardForThisStudent();
+        if (remembered) {
+          rememberSavedCard(remembered);
+        }
+        return;
+      }
+      const current = store.getState().user.user;
+      if (!current) {
+        return;
+      }
+      rememberSavedCard(current);
+      const storedExpiry = savedExpiry.current;
+      const draftChanged = pendingFrontFile.current !== capturedFront || pendingBackFile.current !== capturedBack;
+      if (draftChanged) {
+        return;
+      }
+      if (pendingFrontFile.current === capturedFront) {
+        if (pendingFrontUrlRef.current) {
+          URL.revokeObjectURL(pendingFrontUrlRef.current);
+        }
+        pendingFrontFile.current = null;
+        setPendingFrontUrl(null);
+      }
+      if (pendingBackFile.current === capturedBack) {
+        if (pendingBackUrlRef.current) {
+          URL.revokeObjectURL(pendingBackUrlRef.current);
+        }
+        pendingBackFile.current = null;
+        setPendingBackUrl(null);
+      }
+      form.setValue('candidate_civil_id', current.candidate_civil_id || '');
+      form.setValue('candidate_civil_expiry_date', storedExpiry as never);
+      form.setValue('candidate_civil_photo_front', current.candidate_civil_photo_front || '');
+      form.setValue('candidate_civil_photo_back', current.candidate_civil_photo_back || '');
+      form.setValue('candidate_civil_photo_front_url', photoUrl(current.candidate_civil_photo_front) ?? null);
+      form.setValue('candidate_civil_photo_back_url', photoUrl(current.candidate_civil_photo_back) ?? null);
+      form.trigger();
+    };
+
+    const finishSave = (record: Record<string, unknown> | null) => {
+      if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+        return;
+      }
+      if (record) {
+        dispatch(setUser({ user: record }));
+        const remembered = savedCardForThisStudent();
+        if (remembered) {
+          rememberSavedCard(remembered);
+        }
+      }
+      if (pendingFrontFile.current === capturedFront) {
+        if (pendingFrontUrlRef.current) {
+          URL.revokeObjectURL(pendingFrontUrlRef.current);
+        }
+        pendingFrontFile.current = null;
+        setPendingFrontUrl(null);
+      }
+      if (pendingBackFile.current === capturedBack) {
+        if (pendingBackUrlRef.current) {
+          URL.revokeObjectURL(pendingBackUrlRef.current);
+        }
+        pendingBackFile.current = null;
+        setPendingBackUrl(null);
+      }
+      const visitOpen = editorVisitIsCurrent(window.location.pathname, visitAtSave) && editorActive.current;
+      if (!visitOpen) {
+        return;
+      }
+      const step = describeNextProfileStep((record || store.getState().user.user) as any);
+      toast({
+        title: t('Civil ID saved'),
+        description: step
+          ? t('Your Civil ID details were updated. Next, add {{step}}.', { step: t(step) })
+          : t('Your Civil ID details were updated.'),
+      });
+      if (origin === 'home') {
+        leaveProfileStep(router, '/home');
+      } else if (origin === 'profile') {
+        leaveProfileStep(router, '/profile');
+      } else {
+        router.push('/preferred-time');
+      }
+    };
 
     try {
       const outcome = await runExistingCivilSave({
-        startedToken: store.getState().auth.token,
+        startedToken,
         currentToken: () => store.getState().auth.token,
+        stillOwnsSave: () => civilSaveIsLatest(saveId),
         uploads: replacement.uploads,
         submit: async () => {
           const request = civilIdEditRequest({
@@ -271,57 +571,46 @@ export default function CivilIdPage() {
             {
               civil_photo_front: request.civil_photo_front,
               civil_photo_back: request.civil_photo_back,
-            }
+            },
+            { ownedSessionToken: startedToken },
           );
         },
         readProfile: () => profile(),
-        onSaved: (latest, usedEnteredValues) => {
-          const refreshed = usedEnteredValues || !latest
-            ? (user ? {
-                ...user,
-                candidate_civil_id: values.candidate_civil_id,
-                candidate_civil_expiry_date: date,
-                candidate_civil_photo_front: replacement.keys.front || values.candidate_civil_photo_front,
-                candidate_civil_photo_back: replacement.keys.back || values.candidate_civil_photo_back,
-              } : user)
-            : latest;
-
-          if (refreshed) {
-            dispatch(setUser({ user: refreshed }));
-          }
-
-          if (pendingFrontUrl) {
-            URL.revokeObjectURL(pendingFrontUrl);
-          }
-          if (pendingBackUrl) {
-            URL.revokeObjectURL(pendingBackUrl);
-          }
-          pendingFrontFile.current = null;
-          pendingBackFile.current = null;
-          setPendingFrontUrl(null);
-          setPendingBackUrl(null);
-
-          const step = describeNextProfileStep(refreshed || null);
-          toast({
-            title: t('Civil ID saved'),
-            description: step
-              ? t('Your Civil ID details were updated. Next, add {{step}}.', { step: t(step) })
-              : t('Your Civil ID details were updated.'),
-          });
-
-          if (!editorActive.current) {
+        onSaved: async (latest, _usedEnteredValues, source) => {
+          if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
             return;
           }
-          if (origin === 'home') {
-            router.push('/home');
-          } else if (origin === 'profile') {
-            router.push('/profile');
-          } else {
-            router.push('/preferred-time');
+          if (source === 'superseded') {
+            try {
+              const fresh = await profile();
+              if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+                return;
+              }
+              finishSave(fresh);
+            } catch (error) {
+              if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+                return;
+              }
+              if (error instanceof ProfileSessionError) {
+                if (error.reason === 'superseded') {
+                  finishSave(null);
+                }
+                return;
+              }
+              showStoredCard();
+            }
+            return;
           }
+          if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+            return;
+          }
+          finishSave(!latest ? enteredRecord() : latest);
         },
       });
 
+      if (!saveStillOwnsScreen()) {
+        return;
+      }
       if (outcome.status === 'upload-failed') {
         alertDialog({
           title: t('Error'),
@@ -334,23 +623,31 @@ export default function CivilIdPage() {
         });
       }
     } catch {
+      if (!saveStillOwnsScreen()) {
+        return;
+      }
       alertDialog({
         title: t('Error'),
         description: t('The photo could not be uploaded. Your selected photos are still here, so you can try Save again.'),
       });
     } finally {
-      setLoading(false);
+      if (civilSaveIsLatest(saveId) && editorVisit.current === visitAtSave) {
+        setSaving(false);
+      }
     }
   } 
 
   function resetFrontId() {
     const startedToken = store.getState().auth.token;
+    if (!profileReady.current || !savedCardForThisStudent()) {
+      return;
+    }
     setRemovingFrontId(true);
 
     applyCivilRemoval({
       startedToken,
       currentToken: () => store.getState().auth.token,
-      remove: () => removeCivilPhotoFront(),
+      remove: () => removeCivilPhotoFront({ ownedSessionToken: startedToken }),
       onFailed: () => {
         alertDialog({
           title: t('Error'),
@@ -376,12 +673,15 @@ export default function CivilIdPage() {
 
   function resetBackId() {
     const startedToken = store.getState().auth.token;
+    if (!profileReady.current || !savedCardForThisStudent()) {
+      return;
+    }
     setRemovingBackId(true);
 
     applyCivilRemoval({
       startedToken,
       currentToken: () => store.getState().auth.token,
-      remove: () => removeCivilPhotoBack(),
+      remove: () => removeCivilPhotoBack({ ownedSessionToken: startedToken }),
       onFailed: () => {
         alertDialog({
           title: t('Error'),
@@ -405,58 +705,148 @@ export default function CivilIdPage() {
     });
   }
 
-  function onCivilIdUploaded(res: any) {
+  function onCivilIdUploaded(res: any, owner: { token: string | null; candidateId: unknown }) {
+    if (!stillOwner(owner)) {
+      return;
+    }
+    const current = store.getState().user.user;
+    if (!current) {
+      return;
+    }
+    const saved = {
+      ...current,
+      candidate_civil_id: res.candidate_civil_id,
+      candidate_civil_expiry_date: res.candidate_civil_expiry_date,
+      candidate_civil_photo_back: res.candidate_civil_photo_back,
+      candidate_civil_photo_front: res.candidate_civil_photo_front,
+    };
+    dispatch(setUser({ user: saved }));
+    rememberSavedCard(saved);
+    if (!editorActive.current) {
+      return;
+    }
 
-    console.log('onCivilIdUploaded', res); 
+    if (res.candidate_civil_photo_back) {
+      form.setValue('candidate_civil_photo_back_url', photoUrl(res.candidate_civil_photo_back));
+      form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back);
+      setBackPreviewFailed(false);
+      form.trigger('candidate_civil_photo_back_url');
+      form.trigger('candidate_civil_photo_back');
+    }
 
-   // if (res.candidate_civil_id && res.candidate_civil_expiry_date) {
+    if (res.candidate_civil_photo_front) {
+      form.setValue('candidate_civil_photo_front_url', photoUrl(res.candidate_civil_photo_front));
+      form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front);
+      setFrontPreviewFailed(false);
+      form.trigger('candidate_civil_photo_front_url');
+      form.trigger('candidate_civil_photo_front');
+    }
 
-      if (res.candidate_civil_photo_back) {
+    form.setValue('candidate_civil_id', res.candidate_civil_id || '');
+    const uploadedExpiry = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
+    form.setValue('candidate_civil_expiry_date', uploadedExpiry as never);
+    form.trigger();
+    setPhotoSavedNow(true);
+    profileReady.current = true;
+    setProfileStatus('ready');
+    toast({
+      title: t('Photo saved'),
+      description: t('This photo is already on your profile. Cancel will not remove it. Enter the ID number and expiry again, then choose Save changes.'),
+    });
+  }
 
-        form.setValue('candidate_civil_photo_back_url', photoUrl(res.candidate_civil_photo_back));
-        form.setValue('candidate_civil_photo_back', res.candidate_civil_photo_back);
-        setBackPreviewFailed(false);
-        form.trigger('candidate_civil_photo_back_url');
-        form.trigger('candidate_civil_photo_back');
+  function beginGuidedUpload(file: File, side: 'front' | 'back') {
+    const owner = currentSignIn();
+    if (!stillOwner(owner)) {
+      return;
+    }
+    if (side === 'front') {
+      setUploadingFrontId(true);
+    } else {
+      setUploadingBackId(true);
+    }
+    const upload = uploadFileToTempS3(file, 'civil_id');
+    upload.on('httpUploadProgress', () => undefined);
+    const stopSpinner = () => {
+      if (!editorActive.current) {
+        return;
       }
-
-      if (res.candidate_civil_photo_front) {  
-        form.setValue('candidate_civil_photo_front_url', photoUrl(res.candidate_civil_photo_front));
-        form.setValue('candidate_civil_photo_front', res.candidate_civil_photo_front);
-        setFrontPreviewFailed(false);
-        form.trigger('candidate_civil_photo_front_url');
-        form.trigger('candidate_civil_photo_front');
-      }
-
-      form.setValue('candidate_civil_id', res.candidate_civil_id || '');
-      const uploadedExpiry = dateForStoredCivilExpiry(res.candidate_civil_expiry_date);
-      if (uploadedExpiry) {
-        form.setValue('candidate_civil_expiry_date', uploadedExpiry);
+      if (side === 'front') {
+        setUploadingFrontId(false);
       } else {
-        form.setValue('candidate_civil_expiry_date', undefined as never);
+        setUploadingBackId(false);
       }
-      form.trigger();
-      setPhotoSavedNow(true);
-      toast({
-        title: t('Photo saved'),
-        description: t('This photo is already on your profile. Cancel will not remove it. Enter the ID number and expiry again, then choose Save changes.'),
+    };
+    upload.done().then((response: any) => {
+      if (!stillOwner(owner)) {
+        stopSpinner();
+        return;
+      }
+      const request = { ownedSessionToken: owner.token };
+      const pending = side === 'front'
+        ? updateCivilPhotoFront(response.Key, request)
+        : updateCivilPhotoBack(response.Key, request);
+      return pending.then((res: any) => {
+        if (!stillOwner(owner)) {
+          return;
+        }
+        if (res.operation == 'success') {
+          onCivilIdUploaded(res, owner);
+        } else {
+          alertDialog({
+            title: t('Error'),
+            description: errorMessage(res.message),
+          });
+        }
+      }).catch((error) => recoverGuidedPhoto(owner, side, response.Key, error)).finally(stopSpinner);
+    }).catch((error) => {
+      console.error('Upload failed:', error);
+      if (!stillOwner(owner) || !editorActive.current) {
+        return;
+      }
+      stopSpinner();
+      alertDialog({
+        title: t('Error'),
+        description: t("We couldn't upload this photo. Choose it again. The other photo is unchanged."),
       });
-      
-      dispatch(setUser({ user: {
-        ...user,
-        candidate_civil_id: res.candidate_civil_id,
-        candidate_civil_expiry_date: res.candidate_civil_expiry_date,
-        candidate_civil_photo_back: res.candidate_civil_photo_back,
-        candidate_civil_photo_front: res.candidate_civil_photo_front
-      } }));
-  
-    //if got both values 
-    /*
-    if (match && match.params.fromProfile)
-      router.push('/profile');
-    else
-      router.push('/preferred-time');*/
-    //}
+    });
+  }
+
+  async function recoverGuidedPhoto(
+    owner: { token: string | null; candidateId: unknown },
+    side: 'front' | 'back',
+    key: string,
+    error: unknown,
+  ) {
+    if (!stillOwner(owner)) {
+      return;
+    }
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    const uncertain = status == null || status >= 500;
+    if (uncertain) {
+      try {
+        const fresh = await profile();
+        if (!stillOwner(owner)) {
+          return;
+        }
+        const savedKey = side === 'front' ? fresh?.candidate_civil_photo_front : fresh?.candidate_civil_photo_back;
+        if (savedKey && savedKey === key) {
+          onCivilIdUploaded(fresh, owner);
+          return;
+        }
+      } catch (refreshError) {
+        if (!stillOwner(owner) || refreshError instanceof ProfileSessionError) {
+          return;
+        }
+      }
+    }
+    if (!stillOwner(owner) || !editorActive.current) {
+      return;
+    }
+    alertDialog({
+      title: t('Error'),
+      description: t("We couldn't save this photo. Choose it again. The other photo is unchanged."),
+    });
   }
 
   return (
@@ -533,40 +923,8 @@ export default function CivilIdPage() {
                               return;
                             }
 
-                            setUploadingFrontId(true);
-
-                            const upload = uploadFileToTempS3(file, 'civil_id');
-
-                            upload.on('httpUploadProgress', (progress: any) => {
-                              console.log(progress);
-                            });
-
-                            upload.done().then((response: any) => {
-                             
-                                updateCivilPhotoFront(response.Key).then((res: any) => {
-                                   
-                                  if (res.operation == 'success') {   
-
-                                    onCivilIdUploaded(res);
-
-                                  } else {
-                                    alertDialog({
-                                      title: t("Error"),
-                                      description: errorMessage(res.message),
-                                    });
-                                  }
-
-                                }).finally(() => {
-                                  setUploadingFrontId(false);
-                                }); 
-                            }).catch((error) => {
-                                // Handle upload error
-                                console.error('Upload failed:', error);
-
-                                setUploadingFrontId(false);
-                            }).finally(() => {
-                              
-                            });
+                            beginGuidedUpload(file, 'front');
+                            e.target.value = '';
                         }
                     }}
                 />
@@ -677,41 +1035,8 @@ export default function CivilIdPage() {
                               return;
                             }
 
-                            setUploadingBackId(true);
-
-                            const upload = uploadFileToTempS3(file, 'civil_id');  
-
-                            upload.on('httpUploadProgress', (progress: any) => {
-                              console.log(progress);
-                            });
-
-                            upload.done().then((response: any) => {
-                               
-                                // Handle successful upload
-
-                                updateCivilPhotoBack(response.Key).then((res: any) => {
-                                   
-                                  if (res.operation == 'success') {   
-
-                                    onCivilIdUploaded(res);
-
-                                  } else {
-                                    alertDialog({
-                                      title: t("Error"),
-                                      description: errorMessage(res.message),
-                                    });
-                                  }
-
-                                }).finally(() => {
-                                  setUploadingBackId(false);
-                                }); 
-                            }).catch((error) => {
-                                // Handle upload error
-                                console.error('Upload failed:', error);
-                                setUploadingBackId(false);
-                            }).finally(() => {
-                              
-                            });
+                            beginGuidedUpload(file, 'back');
+                            e.target.value = '';
                         }
                     }}
                 />
@@ -827,14 +1152,19 @@ export default function CivilIdPage() {
                   <p key={reason} className="text-sm text-destructive">{reason}</p>
                 ))}
               </div>}
+            {profileStatus === 'failed' &&
+              <div role="alert">
+                <p className="text-sm text-destructive">{t("We couldn't confirm your Civil ID. Try again before saving.")}</p>
+                <Button type="button" variant="outline" className="mt-3" onClick={retryProfile}>{t('Try again')}</Button>
+              </div>}
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end sm:items-start gap-3">
               { editingExisting &&
-                <Button type="button" variant="ghost" className="h-[56px] text-base" disabled={loading} onClick={leaveEditor}>
+                <Button type="button" variant="ghost" className="h-[56px] text-base" disabled={saving} onClick={leaveEditor}>
                   {t('Cancel')}
                 </Button>
               }
-              <SubmitButton disabled={!form.formState.isValid || loading }
-                loading={loading}
+              <SubmitButton disabled={!form.formState.isValid || loading || saving || profileStatus !== 'ready' || uploadingFrontId || uploadingBackId}
+                loading={saving || loading}
                 label={editingExisting ? t('Save changes') : undefined}></SubmitButton>
             </div>
             

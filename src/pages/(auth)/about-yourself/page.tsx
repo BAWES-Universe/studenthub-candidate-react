@@ -12,9 +12,9 @@ import {
 import OnboardFooter from "@/components/on-board/layout/footer";
 import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
-import { profile, updateIntro } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updateIntro } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { FormTextarea } from "@/components/ui/form-textarea";
 import { page, track } from "@/providers/analytics.service";
@@ -22,6 +22,8 @@ import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
 import { useIonRouter } from "@ionic/react";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import AuthLayout from "../layout";
  
 
@@ -36,6 +38,7 @@ export default function AboutYourselfPage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
 
   const formSchema = z.object({
     candidate_intro: z.string({
@@ -74,6 +77,8 @@ export default function AboutYourselfPage() {
         dispatch(setUser({ user: res }));
         form.setValue('candidate_intro', res.candidate_intro || "");
         form.trigger('candidate_intro');
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -84,21 +89,22 @@ export default function AboutYourselfPage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     updateIntro(values.candidate_intro).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_intro: values.candidate_intro
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/objective');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_intro: values.candidate_intro
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/objective'));
 
       } else {
         alertDialog({
@@ -115,7 +121,7 @@ export default function AboutYourselfPage() {
     
       <Suspense fallback={<Loading />}>
         <AuthLayout>
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 100, 36]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 100, 36]}></OnboardProgress> }
          
         <h5 className="mt-[102px] mb-[0px] text-center text-[40px] font-bold leading-[56px]">
             {t("Tell us about yourself")}

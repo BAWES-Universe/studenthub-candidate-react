@@ -12,10 +12,12 @@ import {
 import OnboardFooter from "@/components/on-board/layout/footer";
 import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { useState, useEffect, Suspense } from "react";
-import { profile, updateSkills } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updateSkills } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { CandidateSkill } from "@/models/candidate.skill";
 import { page, track } from "@/providers/analytics.service";
@@ -31,6 +33,7 @@ export default function SkillsPage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   const query = useQuery();
   const [skills, setSkills] = useState<string[]>(user?.candidateSkills?.map(
     (skill: CandidateSkill) => skill?.skill || '') || []);
@@ -80,6 +83,8 @@ export default function SkillsPage() {
           (skill: CandidateSkill) => skill.skill);
         form.setValue('skills', skills);
         setSkills(skills)
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -90,21 +95,22 @@ export default function SkillsPage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     updateSkills(values).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidateSkills: res.skills
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/experience');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidateSkills: res.skills
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/experience'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -147,7 +153,7 @@ export default function SkillsPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 50, 0]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 50, 0]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-[40px] text-center text-[40px] font-bold leading-[56px]">
           {t("What’s your skills?")}

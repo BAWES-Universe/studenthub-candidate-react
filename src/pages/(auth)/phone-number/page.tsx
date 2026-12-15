@@ -19,7 +19,9 @@ import { Suspense, useEffect, useState } from "react";
 import { profile, profileResponseIsStale, updatePhoneDetail } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
@@ -34,6 +36,7 @@ export default function PhoneNumberPage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   const query = useQuery();
 
   const { t } = useTranslation();
@@ -90,21 +93,22 @@ export default function PhoneNumberPage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
 
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     updatePhoneDetail(values).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_phone: values.phone
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/dob');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_phone: values.phone
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/dob'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -124,7 +128,7 @@ export default function PhoneNumberPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[44, 0, 0]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[44, 0, 0]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-[40px] text-center text-[40px] font-bold leading-[56px]">
           {t("What about your phone number?")}

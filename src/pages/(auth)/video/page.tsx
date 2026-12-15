@@ -11,10 +11,11 @@ import SubmitButton from "@/components/ui/submit-button";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { checkVideoStatus, deleteResume, deleteVideo, profile, updateResume, updateVideo } from "@/providers/logged-in/account.service";
+import { checkVideoStatus, profile, reportProfileLoadError } from "@/providers/logged-in/account.service";
 import { dateTimeFormat, errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { uploadFileToTempS3, getFileMetadata } from "@/providers/logged-in/aws.service";
 import { CANDIDATE_RESUME_ACCEPT, CANDIDATE_VIDEO_ACCEPT, candidateUploadError } from "@/providers/logged-in/temp-upload";
@@ -23,6 +24,7 @@ import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import { candidateVideoProcessed$ } from "@/providers/event.service";
 import { applyRemovalResult, applySavedVideo, applyWatchedVideoStatus, sanitizedVideoRemovalError, showsExistingUploadControls } from "./video-recovery";
+import { attachmentCanWrite, beginAttachmentAttempt, commitHeldPortfolio, commitHeldResume, commitHeldVideo, settleResumeRemoval, settleVideoRemoval, type AttachmentAttempt } from "./video-attachment";
 import { setCanGoForward } from "@/store/slices/appSlice";
 import { PlayCircle, SaveIcon, VideoIcon, X } from "lucide-react";
 import Spinner from "@/components/common/spinner";
@@ -219,6 +221,8 @@ export default function VideoPage() {
         if (res.candidate_resume) {
           updateResumeMetadata(); 
         }
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -251,17 +255,11 @@ export default function VideoPage() {
   // 2. Define a submit handler.
   function onSubmit(values: z.infer<typeof formSchema>) {
    
-    if (query.get('fromProfile'))
-      router.push('/profile');
-    else
-      router.push('/civil-id');
+    afterSavedProfileStep(router, query, '/civil-id');
   } 
 
   function next() {
-    if (query.get('fromProfile'))
-      router.push('/profile');
-    else
-      router.push('/civil-id');
+    afterSavedProfileStep(router, query, '/civil-id');
   }
 
   function onVideoError(){
@@ -276,10 +274,14 @@ export default function VideoPage() {
     videoMutationInFlight.current = true;
     const epochAtStart = videoEpoch.current;
     const videoAtStart = userRef.current?.candidate_video ?? null;
+    const attempt = beginAttachmentAttempt();
     videoEpoch.current = epochAtStart + 1;
     setRemovingVideo(true);
 
-    return deleteVideo().then((res) => {
+    return settleVideoRemoval(attempt, (res) => {
+      if (!attachmentCanWrite(attempt)) {
+        return;
+      }
       const current = userRef.current;
       const removalStillCurrent = videoEpoch.current === epochAtStart + 1;
       const videoStillOriginal = !current?.candidate_video || current.candidate_video === videoAtStart;
@@ -302,6 +304,9 @@ export default function VideoPage() {
     }).catch(() => {
       if (videoEpoch.current === epochAtStart + 1) {
         videoEpoch.current = epochAtStart;
+      }
+      if (!attachmentCanWrite(attempt)) {
+        return;
       }
       alertDialog({
         title: t("Error"),
@@ -327,18 +332,29 @@ export default function VideoPage() {
 
   function removeResume(){
     setRemovingResume(true);
+    const attempt = beginAttachmentAttempt();
 
-    deleteResume().then(() => {
+    settleResumeRemoval(attempt, user, (message) => {
+      alertDialog({
+        title: t("Error"),
+        description: t(message),
+      });
+    }).then((next) => {
+      if (!attachmentCanWrite(attempt)) {
+        return;
+      }
+      const currentResume = store.getState().user.user?.candidate_resume || "";
+      if (!next) {
+        form.setValue('resume', currentResume);
+        if (!currentResume) {
+          setResumeSize(0);
+          setResumeUploadedAt(null);
+        }
+        return;
+      }
       form.setValue('resume', "");
-
-      setResumeSize(0);   
+      setResumeSize(0);
       setResumeUploadedAt(null);
-
-      dispatch(setUser({ user: {
-        ...user,
-        candidate_resume: null
-      } }));
-
     }).finally(() => {
       setRemovingResume(false);
     });
@@ -439,24 +455,36 @@ export default function VideoPage() {
    */
   async function browserVideoUpload(event: any) {
 
-    const fileList: FileList = event.target.files;
- 
-    if (fileList.length == 0) {
+    const file = event.target.files?.[0] as File | undefined;
+
+    if (!file) {
       return false;
     }
 
-    return validateVideoFile(fileList[0]).then(() => {
-      return uploadVideoFile(fileList[0]);
-    }, err => {
+    const attempt = beginAttachmentAttempt();
+    const selected = file;
 
+    try {
+      await validateVideoFile(selected);
+    } catch (err) {
+      if (!attachmentCanWrite(attempt)) {
+        return;
+      }
       alertDialog({
         title: t("Error"),
-        description: err
+        description: typeof err === 'string' ? err : String(err)
       });
-    });
+      return;
+    }
+
+    if (!attachmentCanWrite(attempt)) {
+      return;
+    }
+
+    return uploadVideoFile(selected, attempt);
   }
 
-  function uploadVideoFile(file: any) {
+  function uploadVideoFile(file: any, attempt: AttachmentAttempt = beginAttachmentAttempt()) {
     if (videoMutationInFlight.current) {
       return Promise.resolve();
     }
@@ -481,8 +509,12 @@ export default function VideoPage() {
         console.log(progress);
       });
 
-      return upload.done();
-    }).then((res: any) => updateVideo(res.Key)).then((res: any) => {
+      return commitHeldVideo(attempt, upload);
+    }).then((result) => {
+      if (result.status !== 'completed' || !attachmentCanWrite(attempt)) {
+        return;
+      }
+      const res = result.response;
       const current = userRef.current;
       const saved = current ? applySavedVideo(current, res) : null;
 
@@ -504,6 +536,9 @@ export default function VideoPage() {
 
       dispatch(setUser({ user: saved }));
     }).catch((error) => {
+      if (!attachmentCanWrite(attempt)) {
+        return;
+      }
       console.error('Upload failed:', error);
     }).finally(() => {
       videoMutationInFlight.current = false;
@@ -880,7 +915,7 @@ export default function VideoPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 100, 60]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 100, 60]}></OnboardProgress> }
 
         <h5 className="text-[color:var(--Neutral-100,#0F0F2C)] text-center 
          text-[40px] font-bold leading-[56px] mt-[102px] mb-2">
@@ -1225,7 +1260,11 @@ export default function VideoPage() {
 
                   setProgress(0);
 
+                  const attempt = beginAttachmentAttempt();
                   const upload = uploadFileToTempS3(file, 'resume');
+                  const commit = uploadType == 'portfolio'
+                    ? commitHeldPortfolio(attempt, upload)
+                    : commitHeldResume(attempt, upload);
                   
                   console.log(upload);
 
@@ -1234,30 +1273,34 @@ export default function VideoPage() {
                     setProgress(progress.loaded / progress.total * 100);
                   });
 
-                  upload.done().then((res: any) => {
-                    
-                    updateResume(res.Key).then((res: any) => { 
+                  commit.then((result) => {
+                    if (result.status !== 'completed' || !attachmentCanWrite(attempt)) {
+                      return;
+                    }
+                    const res = result.response;
                      
                       if (res.operation == 'success') {   
 
                         form.setValue('resume', res.candidate_resume);
                         
-                        updateResumeMetadata(); 
+                        updateResumeMetadata();
 
-                        dispatch(setUser({ user: {
-                          ...user,
-                          candidate_resume: res.candidate_resume
-                        } }));
+                        const current = store.getState().user.user;
+                        if (current && attachmentCanWrite(attempt)) {
+                          dispatch(setUser({ user: {
+                            ...current,
+                            candidate_resume: res.candidate_resume
+                          } }));
+                        }
                       } else {
                           alertDialog({
                             title: t("Error"),
                             description: errorMessage(res.message),
                           });
                       }
-                    }).finally(() => {
+                  }).finally(() => {
                       setUploadingResume(false);
                       setUploadingPortfolio(false);
-                    });
                   }).catch((error) => {
                     // Handle upload error
                     console.error('Upload failed:', error);

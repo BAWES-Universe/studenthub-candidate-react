@@ -16,7 +16,7 @@ import { CandidateExperience } from '@/models/candidate.experience';
 import { CandidateSkill } from '@/models/candidate.skill';
 import { Certificate } from '@/models/certificate';
 import { page, track } from '@/providers/analytics.service';
-import { getNextRouteToCompleteProfile, profile } from '@/providers/logged-in/account.service';
+import { completionRoute, getNextRouteToCompleteProfile, profile, reportProfileLoadError } from '@/providers/logged-in/account.service';
 import { listWorkHistory } from '@/providers/logged-in/candidate.service';
 import { setUser } from '@/store/slices/userSlice';
 import { useAppDispatch } from '@/store/store';
@@ -81,15 +81,8 @@ const ProfilePage = () => {
     }, [workHistories]);
 */
 
-    const completeProfile = (user: Candidate) => {
-            
-        const nextRoute: string | undefined = getNextRouteToCompleteProfile(user);
- 
-        if (nextRoute) {
-            router.push('/' + nextRoute);
-        } /*else {
-            router.push('/profile');
-        }*/
+    const completeProfile = (candidate: Candidate) => {
+        router.push(completionRoute(getNextRouteToCompleteProfile(candidate)), 'forward', 'push');
     };
 
     function loadProfile() {
@@ -100,6 +93,8 @@ const ProfilePage = () => {
  
         dispatch(setUser({ user: res }));
 
+      }).catch(error => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -246,7 +241,7 @@ const ProfilePage = () => {
                                 <div className='cursor-pointer' onClick={updateExperienceClicked}>   
                                     <h5 className='text-[color:var(--Neutral-95,#23233D)] text-lg font-semibold leading-7 my-4 flex items-center'>
                                         <img className='w-6 h-6 inline me-2' src="/assets/images/icon-suitcase.svg" /> {t("Experiences")}
-                                        <button type="button" className="ms-auto text-sm font-semibold text-[#4C70F2]" onClick={updateExperienceClicked}>
+                                        <button type="button" className="ms-auto text-sm font-semibold text-[#4C70F2]" onClick={(event) => { event.stopPropagation(); updateExperienceClicked(); }}>
                                             {(user.candidateExperiences?.length || 0) > 0 ? t('Edit') : t('Add')}
                                         </button>
                                     </h5>
@@ -258,7 +253,7 @@ const ProfilePage = () => {
                                 <div className='cursor-pointer' onClick={updateSkillClicked}> 
                                     <h5 className='text-[color:var(--Neutral-95,#23233D)] text-lg font-semibold leading-7 my-4 flex items-center'>
                                         <img className='w-6 h-6 inline me-2' src="/assets/images/icon-puzzle.svg" /> {t("Skills")}
-                                        <button type="button" className="ms-auto text-sm font-semibold text-[#4C70F2]" onClick={updateSkillClicked}>
+                                        <button type="button" className="ms-auto text-sm font-semibold text-[#4C70F2]" onClick={(event) => { event.stopPropagation(); updateSkillClicked(); }}>
                                             {(user.candidateSkills?.length || 0) > 0 ? t('Edit') : t('Add')}
                                         </button>
                                     </h5>
@@ -272,7 +267,7 @@ const ProfilePage = () => {
                                 <div className='cursor-pointer' onClick={updateEducationClicked}>
                                 <h5 className='text-[color:var(--Neutral-95,#23233D)] text-lg font-semibold leading-7 mb-4 mt-6 flex items-center'>
                                     <Ribbon className='w-6 h-6 inline me-2' /> {t("Educations")}
-                                    <button type="button" className="ms-auto text-sm font-semibold text-[#4C70F2]" onClick={updateEducationClicked}>
+                                    <button type="button" className="ms-auto text-sm font-semibold text-[#4C70F2]" onClick={(event) => { event.stopPropagation(); updateEducationClicked(); }}>
                                         {(user.candidateEducations?.length || 0) > 0 ? t('Edit') : t('Add')}
                                     </button>
                                 </h5>
