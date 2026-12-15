@@ -1,4 +1,3 @@
-import { userLogin$ } from '@/providers/event.service';
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 //import { cookies } from 'next/headers';
 //import Cookies from 'js-cookie';
@@ -29,8 +28,10 @@ const authSlice = createSlice({
       });*/
 
       //Cookies.set('isAuthenticated', "1");
-      
-      userLogin$.next({});
+
+      // NOTE: do not emit userLogin$ here. Reducers must stay pure; its subscribers
+      // dispatch actions (e.g. OneSignal prompt), which throws Redux error #9.
+      // Emit userLogin$.next({}) after dispatch(setCredentials(...)) at the call site.
     },
     logout: (state) => {
       state.token = null;
