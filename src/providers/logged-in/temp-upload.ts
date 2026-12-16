@@ -203,7 +203,36 @@ export function candidateUploadError(file: UploadFileLike, purpose: CandidateUpl
     return null;
 }
 
-function isPresignedPut(body: PresignResponse): body is PresignResponse & {
+function isLoopbackHost(hostname: string) {
+    return hostname === '127.0.0.1' || hostname === 'localhost';
+}
+
+/** A local API may only upload to loopback storage. Every other API stays on the temp bucket. */
+export function allowsUploadTarget(apiEndpoint: string, uploadUrl: string, publicUrl: string): boolean {
+    let upload: URL;
+    let published: URL;
+    let api: URL;
+    try {
+        upload = new URL(uploadUrl);
+        published = new URL(publicUrl);
+        api = new URL(apiEndpoint);
+    } catch {
+        return false;
+    }
+
+    if (isLoopbackHost(api.hostname)) {
+        return upload.protocol === 'http:'
+            && published.protocol === 'http:'
+            && isLoopbackHost(upload.hostname)
+            && isLoopbackHost(published.hostname);
+    }
+
+    return upload.protocol === 'https:'
+        && upload.hostname === TEMP_UPLOAD_HOST
+        && publicUrl.indexOf('https://') === 0;
+}
+
+function isPresignedPut(body: PresignResponse, apiEndpoint: string): body is PresignResponse & {
     upload_url: string;
     key: string;
     bucket: string;
@@ -213,24 +242,14 @@ function isPresignedPut(body: PresignResponse): body is PresignResponse & {
     if (!body || body.method !== 'PUT' || typeof body.key !== 'string' || body.key === '') {
         return false;
     }
-    if (typeof body.public_url !== 'string' || body.public_url.indexOf('https://') !== 0) {
+    if (typeof body.public_url !== 'string' || typeof body.upload_url !== 'string') {
         return false;
     }
     if (!body.headers || !body.headers['Content-Type'] || !body.headers['x-amz-acl']) {
         return false;
     }
-    if (typeof body.upload_url !== 'string') {
-        return false;
-    }
 
-    let uploadUrl: URL;
-    try {
-        uploadUrl = new URL(body.upload_url);
-    } catch (err) {
-        return false;
-    }
-
-    return uploadUrl.protocol === 'https:' && uploadUrl.hostname === TEMP_UPLOAD_HOST;
+    return allowsUploadTarget(apiEndpoint, body.upload_url, body.public_url);
 }
 
 export function startCandidateUpload(options: CandidateUploadDependencies): CandidateUploadHandle {
@@ -267,7 +286,7 @@ export function startCandidateUpload(options: CandidateUploadDependencies): Cand
                 throw new Error(UNAVAILABLE);
             }
             const body = await response.json() as PresignResponse;
-            if (!isPresignedPut(body)) {
+            if (!isPresignedPut(body, options.endpoint)) {
                 throw new Error(UNAVAILABLE);
             }
 

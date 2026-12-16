@@ -98,12 +98,19 @@ const App: React.FC = () => {
   
     initializeApp(query);
 
-    setTimeout(() => {
-      if (i18n.language) {
-          document.getElementsByTagName('html')[0].setAttribute('dir', 
-            (i18n.language == 'ar') ? 'rtl' : 'ltr');
+    const applyLanguage = (language?: string) => {
+      if (!language) {
+        return;
       }
-    }, 100);
+      const arabic = language === 'ar' || language.startsWith('ar-');
+      document.documentElement.lang = arabic ? 'ar' : 'en';
+      document.documentElement.dir = arabic ? 'rtl' : 'ltr';
+    };
+    applyLanguage(i18n.language);
+    i18n.on('languageChanged', applyLanguage);
+    return () => {
+      i18n.off('languageChanged', applyLanguage);
+    };
       
     
   }, []);

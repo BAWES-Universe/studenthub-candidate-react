@@ -10,13 +10,15 @@ import {
   Form
 } from "@/components/ui/form"
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 
 import { Suspense, useEffect, useState } from "react";
-import { profile, updateObjective } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updateObjective } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, editorAttemptIsLatestStarted, sameStudent, showsRegistrationProgress, studentSession } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { FormTextarea } from "@/components/ui/form-textarea";
 import { page, track } from "@/providers/analytics.service";
@@ -25,12 +27,24 @@ import { useTranslation } from "react-i18next";
 import Loading from "./loading";
 import AuthLayout from "../layout";
 
+const objectiveWrites = new Map<string, Promise<unknown>>();
+
+/** Same-student saves stay in order. A different sign-in does not wait for an earlier student's request. */
+function writeObjectiveInOrder<T>(ownerToken: string | null, work: () => Promise<T>): Promise<T> {
+  const key = ownerToken ?? '';
+  const previous = objectiveWrites.get(key) ?? Promise.resolve();
+  const result = previous.then(work, work);
+  objectiveWrites.set(key, result.then(() => undefined, () => undefined));
+  return result;
+}
+
 export default function ObjectivePage() {
 
   const [loading, setLoading] = useState(false);
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   const query = useQuery();
 
   const { t } = useTranslation();
@@ -73,6 +87,8 @@ export default function ObjectivePage() {
       profile().then(res => {
         dispatch(setUser({ user: res }));
         form.setValue('objective', res.candidate_objective || "");
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -81,39 +97,63 @@ export default function ObjectivePage() {
   
   // 2. Define a submit handler.
   function onSubmit(values: z.infer<typeof formSchema>) {
-    
     setLoading(true);
-
-    updateObjective(values.objective).then(res => {
-      if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_objective: values.objective
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-        router.push('/video');
-      } else {
-        alertDialog({
-          title: t("Error"),
-          description: errorMessage(res.message),
-        });
-
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
+    const showFailure = (description: string) => {
+      if (!editorAttemptIsLatestStarted(editorAction)) {
+        return;
       }
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
+      alertDialog({
+        title: t("Error"),
+        description,
+      });
+    };
+
+    writeObjectiveInOrder(editorAction.session.token, () => {
+      const state = store.getState();
+      if (!sameStudent(editorAction.session, studentSession(state))) {
+        return Promise.resolve({ operation: 'skipped' });
+      }
+      return updateObjective(values.objective, {
+        editorRequest: { kind: 'attempt', action: editorAction },
+        ownedSessionToken: editorAction.session.token,
+      });
+    }).then(res => {
+      if (!res || res.operation === 'skipped') {
+        return;
+      }
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
+      if (res.operation == 'success') {
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_objective: values.objective
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/video'));
+      } else {
+        showFailure(errorMessage(res.message));
+      }
+    }).catch(() => {
+      showFailure(t('Could not save your objective. Try again.'));
     }).finally(() => {
-      setLoading(false);
+      if (editorAttemptIsLatestStarted(editorAction)) {
+        setLoading(false);
+      }
     });
   } 
 
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-      { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 100, 48]}></OnboardProgress> }
+      { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 100, 48]}></OnboardProgress> }
 
       <h5 className="mt-[102px] mb-[0px] text-center text-[40px] font-bold leading-[56px]">
         {t("What’s your objective?")}
@@ -134,7 +174,7 @@ export default function ObjectivePage() {
             form={form as any}
           />
 
-          <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+          <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
           
         </form>
       </Form>

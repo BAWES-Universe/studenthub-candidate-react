@@ -17,6 +17,15 @@ interface AppState {
   path: string
 }
 
+export function applyDocumentLanguage(language: string | null | undefined) {
+  if (typeof document === 'undefined' || !language) {
+    return;
+  }
+  const arabic = language === 'ar' || language.startsWith('ar-');
+  document.documentElement.lang = arabic ? 'ar' : 'en';
+  document.documentElement.dir = arabic ? 'rtl' : 'ltr';
+}
+
 const initialState: AppState = {
   language: "ar",
   mixpanel_distinct_id: null,//mixpanel.get_distinct_id()
@@ -42,8 +51,7 @@ const appSlice = createSlice({
       state.language = action.payload.language;
       //i18n.changeLanguage(action.payload.language);
 
-      document.getElementsByTagName('html')[0].setAttribute('dir', 
-        (action.payload.language == 'ar') ? 'rtl' : 'ltr');
+      applyDocumentLanguage(action.payload.language);
 
     },
     setTempBucket: (state, action: PayloadAction<{ temp_bucket: string }>) => {

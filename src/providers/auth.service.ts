@@ -104,8 +104,8 @@ export async function getNameByCivilId(civilId: string) {
  * @param email
  * @param code
  */
-export async function verifyEmail(email: string, code: string): Promise<any> {
-  const response = await axios.post("/auth/verify-email", { email: email, code: code });
+export async function verifyEmail(email: string, code: string, config?: object): Promise<any> {
+  const response = await axios.post("/auth/verify-email", { email: email, code: code }, config);
   return response.data;
 }
 
@@ -122,10 +122,10 @@ export async function isAlreadyVerified(res: any): Promise<any> {
  * Resend verification email
  * @param email
  */
-export async function resendVerificationEmail(email: string, token: string = '') {
+export async function resendVerificationEmail(email: string, token: string = '', config?: object) {
   const response = await axios.post("/auth/resend-verification-email", {
     'email': email, 'token': token
-  });
+  }, config);
   return response.data;
 }
 
@@ -191,7 +191,7 @@ export async function mobileCheck(form: any): Promise<any> {
  * create new account
  * @param form
  */
-export async function createAccount(form: any): Promise<any> {
+export async function createAccount(form: any, config?: object): Promise<any> {
   
   const state = store.getState(); // Get the state directly from the store
 
@@ -200,7 +200,7 @@ export async function createAccount(form: any): Promise<any> {
   const respone = await axios.post("/auth/register", {
     ...form,
     'utm_uuid': utm_uuid
-  });
+  }, config);
   return respone.data;
 }
 

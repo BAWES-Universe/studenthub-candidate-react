@@ -11,12 +11,14 @@ import {
 } from "@/components/ui/form"
 import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Suspense, useEffect, useState } from "react";
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { useIonRouter } from "@ionic/react"; 
-import { profile, updateNames } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updateNames } from "@/providers/logged-in/account.service";
+import { beginEditorAction, commitEditorSave, editorActionCanApply, leaveProfileStep, mayCreateAccount, profileStepMode } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import { page, track } from "@/providers/analytics.service";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
@@ -31,6 +33,7 @@ export default function NamePage() {
 
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
 
   const [loading, setLoading] = useState(false);
   const query = useQuery();
@@ -98,6 +101,8 @@ export default function NamePage() {
         form.setValue('name_en', res.candidate_name || "");
 
         form.setValue('name_ar', res.candidate_name_ar || "");
+      }).catch(error => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -120,33 +125,9 @@ export default function NamePage() {
       return;
     }
      
-    if (query.get('fromProfile')) {
-       
-      setLoading(true);
+    const mode = profileStepMode(query);
 
-      updateNames(values.name_en, values.name_ar).then(res => {
-         
-        if (res.operation == 'success') {
-
-          dispatch(setUser({
-            user: {
-              candidate_name: values.name_en,
-              candidate_name_ar: values.name_ar,
-            }
-          }));
-          
-          router.push('/profile');
-        } else {
-          alertDialog({
-            title: t("Error"),
-            description: res.message,
-          });
-        }
-      }).finally(() => {
-        setLoading(false);
-      });
-
-    } else {
+    if (mayCreateAccount(isAuthenticated, mode)) {
 
       dispatch(setUser({
         user: {
@@ -156,13 +137,54 @@ export default function NamePage() {
       }));
       
       router.push("/email");
+      return;
     }
+
+    setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
+
+    updateNames(values.name_en, values.name_ar).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
+
+      if (res.operation == 'success') {
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (!current) {
+            return;
+          }
+          dispatch(setUser({
+            user: {
+              ...current,
+              candidate_name: values.name_en,
+              candidate_name_ar: values.name_ar,
+            }
+          }));
+        }, () => leaveProfileStep(router, mode === 'edit' ? '/profile' : '/home'));
+      } else {
+        alertDialog({
+          title: t("Error"),
+          description: res.message,
+        });
+      }
+    }).catch(() => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
+      alertDialog({
+        title: t("Error"),
+        description: t("We couldn't save your name. Try again."),
+      });
+    }).finally(() => {
+      setLoading(false);
+    });
   } 
 
   return (
     <Suspense fallback={<Loading />}> 
     <AuthLayout>  
-      { !query.get('fromProfile') && <OnboardProgress arrProgress={[11, 0, 0]}></OnboardProgress> }
+      { mayCreateAccount(isAuthenticated, profileStepMode(query)) && <OnboardProgress arrProgress={[11, 0, 0]}></OnboardProgress> }
 
       <h5 className="mt-[102px] mb-[40px] text-center text-[40px] font-bold leading-[56px]">
         {t("What’s your name, hero?")}
@@ -187,8 +209,7 @@ export default function NamePage() {
             required={true}
           />
 
-          <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}>
-          </SubmitButton>  
+          <ProfileEditActions existingAccount={!mayCreateAccount(isAuthenticated, profileStepMode(query))} disabled={!form.formState.isValid || loading } loading={loading} />  
           
         </form>
       </Form>

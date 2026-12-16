@@ -3,11 +3,11 @@
 
 import { useEffect, useState } from 'react';
 import { useIonRouter, useIonViewWillEnter } from '@ionic/react';
-import { getNextRouteToCompleteProfile, profile } from '@/providers/logged-in/account.service';
+import { completionRoute, describeNextProfileStep, getNextRouteToCompleteProfile, profile, profileResponseIsStale, reportProfileLoadError } from '@/providers/logged-in/account.service';
 //import { workHistory } from '@/providers/logged-in/candidate.service';
 import AccountStatus from '@/components/app/account-status';
 import { UpdateRequestNotices } from '@/components/app/update-request-notices';
-import { useAppDispatch, useAppSelector } from '@/store/store';
+import { store, useAppDispatch, useAppSelector } from '@/store/store';
 import { CandidateWorkHistory } from '@/models/candidate-work-history';
 import { listWorkHistory } from '@/providers/logged-in/candidate.service';
 import { page, track } from '@/providers/analytics.service';
@@ -26,6 +26,7 @@ import { Candidate } from '@/models/candidate';
 const HomePage = () => {
     
     const [loadingProfile, setLoadingProfile] = useState(false);
+    const [refreshFailed, setRefreshFailed] = useState(false);
     const [workHistory, setWorkHistory] = useState([]);
     const [updating, setUpdating] = useState(false);
     const [noticeReload, setNoticeReload] = useState(0);
@@ -40,15 +41,11 @@ const HomePage = () => {
 
     useIonViewWillEnter(() => {
         setNoticeReload((value) => value + 1);
+        loadProfile();
     });
 
     useEffect(() => {
-        if (!user) {
-            loadProfile();
-        } else if (!user?.isProfileCompleted) {
-            completeProfile(user);
-        }
-
+        loadProfile();
         loadWorkHistoryData();
         //setInvitationSubscription();
 
@@ -61,8 +58,10 @@ const HomePage = () => {
     }, []);
 
     const loadProfile = async () => {
-        
-        setLoadingProfile(true);
+        const hasUser = Boolean(store.getState().user.user);
+        if (!hasUser) {
+            setLoadingProfile(true);
+        }
         
         try {
             const data = await profile();
@@ -70,13 +69,13 @@ const HomePage = () => {
             dispatch(setUser({
                 user: data
             }));
-
-            if (!data?.isProfileCompleted) {
-                completeProfile(data);
-            }
+            setRefreshFailed(false);
 
         } catch (error) {
-            console.error(error);
+            reportProfileLoadError(error);
+            if (!profileResponseIsStale(error)) {
+                setRefreshFailed(true);
+            }
         } finally {
             setLoadingProfile(false);
         }
@@ -91,15 +90,8 @@ const HomePage = () => {
         setWorkHistory(response);
     };
  
-    const completeProfile = (user: Candidate) => {
-        
-        const nextRoute: string | undefined = getNextRouteToCompleteProfile(user);
- 
-        if (nextRoute) {
-            router.push('/' + nextRoute + '?fromProfile=1');
-        } else {
-            router.push('/profile');
-        }
+    const completeProfile = (candidate: Candidate) => {
+        router.push(completionRoute(getNextRouteToCompleteProfile(candidate)));
 
         /*if (!user?.pendingField || user?.pendingField?.length == 0) {
             router.push('/profile');
@@ -214,13 +206,34 @@ const HomePage = () => {
              
             {loadingProfile && <LoadingHomePage />}
 
+            {refreshFailed && (
+                <p className="mb-4 text-[#68687a] text-sm">
+                    {user
+                        ? t("We couldn't refresh your profile. Your last saved details are still shown.")
+                        : t("We couldn't refresh your profile.")}
+                    {!user && (
+                        <Button variant={'outline'} className="mt-3 block" onClick={() => loadProfile()}>
+                            {t("Try again")}
+                        </Button>
+                    )}
+                </p>
+            )}
+
             {user && (
                 <div>
                     {/* Student Account Status */}
                     <AccountStatus />
-                    <UpdateRequestNotices reloadToken={noticeReload} />
+                    <UpdateRequestNotices reloadToken={noticeReload} origin="home" />
 
-                    { user && !user.isProfileCompleted && <Card className="p-0 mb-4">
+                    { user && (() => {
+                        const nextRoute = getNextRouteToCompleteProfile(user);
+                        if (nextRoute === undefined) {
+                            return null;
+                        }
+                        const knownStep = nextRoute !== 'profile';
+                        const step = describeNextProfileStep(user);
+                        return (
+                        <Card className="p-0 mb-4">
                             <CardHeader>
                             <CardTitle className='font-bold'>
                                 {t("Your profile is incomplete.")}    
@@ -228,13 +241,20 @@ const HomePage = () => {
                         </CardHeader>
                         <CardContent>      
                             <p className="mt-[2px] mb-4 text-[#68687a] text-sm font-normal leading-tight">
-                                { t("Please complete your profile to start working with StudentHub.") }</p>
+                                {knownStep
+                                    ? <>
+                                        { t("Please complete your profile to start working with StudentHub.") }
+                                        { step && ` ${t("Next, add {{step}}.", { step: t(step) })}` }
+                                      </>
+                                    : t("We couldn't tell which detail is still missing. Open your profile and review each section, or contact StudentHub if everything looks filled in.")}
+                            </p>
                             <Button variant={'outline'} onClick={() => completeProfile(user)}>
-                                { t("Complete profile") }
+                                { knownStep ? t("Complete profile") : t("Review profile") }
                             </Button>
                         </CardContent>
                         </Card>
-                    }
+                        );
+                    })()}
 
                     {/* Push Notification Card */}
                     {pushNotificationAvailable && showOneSignalPrompt && (
@@ -291,9 +311,11 @@ const HomePage = () => {
                                 <p className="mt-[2px] mb-4 text-[#68687a] text-sm font-normal leading-tight">
                                    { t("You won’t be able to receive payments until we have your valid civil ID.") }
                                 </p>
-                                <Link to='/civil-id?fromProfile=1'>
+                                <Link to='/civil-id?from=home'>
                                 <Button variant={'outline'} className="btn-civil-detail">
-                                    {t("Upload Civil ID")}
+                                    {(user.candidate_civil_id || user.candidate_civil_expiry_date)
+                                        ? t("Update Civil ID")
+                                        : t("Upload Civil ID")}
                                 </Button>
                                 </Link>
                             </CardContent>

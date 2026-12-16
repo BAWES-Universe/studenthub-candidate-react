@@ -11,13 +11,15 @@ import {
 } from "@/components/ui/form"
 import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 
 import { Suspense, useEffect, useState } from "react";
-import { profile, updatePreferredTime } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError, updatePreferredTime } from "@/providers/logged-in/account.service";
 import { errorMessage, useQuery } from "@/utils/common";
 import { useIonRouter } from "@ionic/react"; 
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
@@ -33,6 +35,7 @@ export default function PreferredTimePage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
     const query = useQuery();
 
   const { t } = useTranslation();
@@ -75,6 +78,8 @@ export default function PreferredTimePage() {
       profile().then(res => {
         dispatch(setUser({ user: res }));
         form.setValue('preferred_time', res.candidate_preferred_time || "");
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -85,21 +90,22 @@ export default function PreferredTimePage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     updatePreferredTime(values).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_preferred_time: values.preferred_time
-          } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/complete');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_preferred_time: values.preferred_time
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/complete'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -114,7 +120,7 @@ export default function PreferredTimePage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 100, 84]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 100, 84]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-[0px] text-center text-[40px] font-bold leading-[56px]">
           {t("When should we contact you?")}
@@ -134,7 +140,7 @@ export default function PreferredTimePage() {
               required={true}
             />
  
-            <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
             
           </form>
         </Form>

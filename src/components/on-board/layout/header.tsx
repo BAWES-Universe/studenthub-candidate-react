@@ -28,6 +28,11 @@ export default function OnboardHeader() {
                 <Link to={ isAuthenticated? "/home": "/" }>
                     <img alt="" className="float-start" src="/assets/icons/logo.svg" />
                 </Link>
+                {isAuthenticated && (
+                    <Link to="/home" className="float-end me-4 text-sm font-semibold leading-6 text-[#4C70F2]">
+                        {t("Home")}
+                    </Link>
+                )}
  
                 <button className="float-end" onClick={changeLanguage}>
                 { i18n.language == "en"? "العربية": "English" } <img alt="" className={ `float-end ms-[4px] relative ${i18n.language == "en"?'': 'top-[3px]'}` } src="/assets/icons/globe.svg" />

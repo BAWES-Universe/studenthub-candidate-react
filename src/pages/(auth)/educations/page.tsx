@@ -9,13 +9,13 @@ import {
 } from "@/components/ui/form"
 import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 import { Button } from "@/components/ui/button";
 
 import { Suspense, useEffect, useState } from "react";
-import { profile } from "@/providers/logged-in/account.service";
+import { profile, reportProfileLoadError } from "@/providers/logged-in/account.service";
 import { errorMessage, langContent, useQuery } from "@/utils/common";
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { saveEducation } from "@/providers/logged-in/candidate-education.service";
 import PagedUniversityInput from "@/components/on-board/paged-university-input";
@@ -26,6 +26,8 @@ import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
 import { useIonRouter } from "@ionic/react";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import AuthLayout from "../layout";
 import { CandidateEducation } from "@/models/candidate-education";
 
@@ -36,6 +38,7 @@ export default function EducationsPage() {
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
   //const params = useParams();
   const query = useQuery();
 
@@ -94,11 +97,20 @@ export default function EducationsPage() {
         }
       }),
       
-      graduation_year: z.preprocess((val) => (typeof(val) === 'string' ? parseInt(val) : null), z.number().nullable().optional()
+      graduation_year: z.preprocess((val) => {
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          return val;
+        }
+        if (typeof val === 'string' && val.trim() !== '') {
+          const parsed = parseInt(val, 10);
+          return Number.isNaN(parsed) ? null : parsed;
+        }
+        return null;
+      }, z.number().nullable().optional()
       .superRefine((val, ctx) => {
         const data = form.getValues(`candidateEducations`)[Number(ctx.path[1])];
-        
-        if (data?.education_type !== 'not_studying' && !data?.graduation_year) {
+
+        if (data?.education_type !== 'not_studying' && (val === null || val === undefined)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: t('Graduation year is required')
@@ -142,6 +154,8 @@ export default function EducationsPage() {
         dispatch(setUser({ user: res }));
         form.setValue('candidateEducations', generateFormValue(res.candidateEducations || []));
         form.trigger();
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -195,21 +209,22 @@ export default function EducationsPage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
       
     saveEducation(values.candidateEducations).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-              ...user,
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
               candidateEducations: res.candidateEducations
           } }));
-        }
-
-        if (query.get('fromProfile'))
-          router.push('/profile');
-        else
-          router.push('/skills');
+          }
+        }, () => afterSavedProfileStep(router, query, '/skills'));
       } else {
       alertDialog({
         title: t("Error"),
@@ -225,7 +240,7 @@ export default function EducationsPage() {
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
       <div className="mb-[100px]">
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[100, 25, 0]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[100, 25, 0]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-[40px] text-center text-[40px] font-bold leading-[56px]">
           {t("Where did you study?")}
@@ -380,7 +395,7 @@ export default function EducationsPage() {
               <img src="/assets/icons/plus.svg" /> {t("Add education")}
                     </Button>
 
-            <SubmitButton disabled={!form.formState.isValid || loading } loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading } loading={loading} />
           </form>
         </Form>
 

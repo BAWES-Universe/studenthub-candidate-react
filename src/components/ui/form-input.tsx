@@ -61,8 +61,10 @@ export function FormInput({
               readOnly={readOnly}
               placeholder=" "  // Empty space needed for peer styling
               onFocus={onFocus}
-              onKeyUp={onChange}
-             // onChange={onChange}
+              onChange={(event) => {
+                field.onChange(event);
+                onChange?.();
+              }}
               autoComplete={autoComplete}
               className={`bg-white peer h-[72px] py-[16px] px-[24px] border-gray-300 w-full 
                 border-[color:var(--Neutral-30,#EEEEF0)] rounded-2xl text-[#23233D]

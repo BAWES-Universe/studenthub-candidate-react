@@ -12,13 +12,13 @@ import {
 } from "@/components/ui/form"
 import { FormInput } from "@/components/ui/form-input";
 import OnboardFooter from "@/components/on-board/layout/footer";
-import SubmitButton from "@/components/ui/submit-button";
+import { ProfileEditActions } from "@/components/on-board/profile-edit-actions";
 
-import { Suspense, useEffect, useState } from "react";
-import { getAreaByLocation, profile, updateLocation } from "@/providers/logged-in/account.service";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { getAreaByLocation, profile, reportProfileLoadError, updateLocation } from "@/providers/logged-in/account.service";
 import { errorMessage, langContent, useQuery } from "@/utils/common";
  
-import { useAppDispatch, useAppSelector } from "@/store/store";
+import { store, useAppDispatch, useAppSelector } from "@/store/store";
 import { setUser } from "@/store/slices/userSlice";
 import { useTranslation } from "react-i18next";
 import { page, track } from "@/providers/analytics.service";
@@ -28,6 +28,8 @@ import { Area } from "@/models/area";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import Loading from "./loading";
 import { useIonRouter } from "@ionic/react";
+import { afterSavedProfileStep, beginEditorAction, commitEditorSave, editorActionCanApply, showsRegistrationProgress } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import { Script } from "@/utils/script";
 import AuthLayout from "../layout";
 
@@ -35,14 +37,23 @@ import AuthLayout from "../layout";
 export default function AreaPage() {
 
   const [loading, setLoading] = useState(false);
+  const [lookupLoading, setLookupLoading] = useState(false);
   const { user } = useAppSelector(state => state.user);
   const dispatch = useAppDispatch();
   const router = useIonRouter();
+  const editorVisit = useEditorVisit();
 
   const { t } = useTranslation();
   let query = useQuery();
   
   const [places, setPlaces] = useState<any[]>([]);
+  const searchId = useRef(0);
+  const detailId = useRef(0);
+  const selectedLabel = useRef(
+    user?.candidate_area_uuid
+      ? (langContent(user?.area?.area_name_en, user?.area?.area_name_ar) || "")
+      : ""
+  );
  
   const placeholders : {
     [key: string]: string;
@@ -129,9 +140,12 @@ export default function AreaPage() {
         form.setValue('longitude', res.candidate_longitude || "");
         form.trigger('longitude');
 
-        form.setValue('query', langContent(res?.area?.area_name_en, 
-            res?.area?.area_name_ar));
+        const savedLabel = langContent(res?.area?.area_name_en, res?.area?.area_name_ar) || "";
+        selectedLabel.current = res.candidate_area_uuid ? savedLabel : "";
+        form.setValue('query', savedLabel);
         form.trigger('query');  
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });
@@ -142,26 +156,26 @@ export default function AreaPage() {
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     updateLocation(values).then(res => {
+      if (!editorActionCanApply(editorAction, store.getState())) {
+        return;
+      }
       if (res.operation == 'success') {
-
-        if (user) {
-          dispatch(setUser({ user: {
-            ...user,
-            candidate_area_uuid: values.area_uuid,
-            candidate_latitude: values.latitude,
-            candidate_longitude: values.longitude,
-            area: res.area,
-            country: res.country, 
-            country_id: res.country_id,
-          } }));
-        }
-
-        if (query.get('fromProfile')) 
-          router.push('/profile');
-        else
-          router.push('/personal-info-complete');
+        commitEditorSave(editorAction, store.getState(), window.location.pathname, () => {
+          const current = store.getState().user.user;
+          if (current) {
+            dispatch(setUser({ user: {
+              ...current,
+              candidate_area_uuid: values.area_uuid,
+              candidate_latitude: values.latitude,
+              candidate_longitude: values.longitude,
+              area: res.area,
+              country: res.country,
+            } }));
+          }
+        }, () => afterSavedProfileStep(router, query, '/personal-info-complete'));
       } else {
         alertDialog({
           title: t("Error"),
@@ -173,64 +187,81 @@ export default function AreaPage() {
     });
   } 
 
+  function clearChosenArea() {
+    selectedLabel.current = "";
+    form.setValue('area_uuid', "");
+    form.setValue('latitude', "");
+    form.setValue('longitude', "");
+    form.trigger(['area_uuid', 'latitude', 'longitude']);
+  }
+
   /**
-   * Return search result
-   * @param ev
+   * A changed query must not keep the previously selected place.
+   * The saved profile stays as it is until the student saves a new selection.
    */
-  const getItems = async ( ) => {
+  function onQueryEdited() {
+    const text = (form.getValues('query') || "").trim();
+    setPlaces([]);
+    if (text === "" || text !== selectedLabel.current.trim()) {
+      clearChosenArea();
+    }
+    const id = ++searchId.current;
+    detailId.current += 1;
+    if (text === "") {
+      setLookupLoading(false);
+    }
+    window.setTimeout(() => {
+      loadPredictions(id);
+    }, 500);
+  }
 
+  function loadPredictions(id: number) {
     const { query, country_name } = form.getValues();
- 
-    if (query.length == 0) {
+    if (id !== searchId.current) {
+      return;
+    }
+    if (!query) {
       setPlaces([]);
-
-      form.setValue('area_uuid', ""); 
-      form.trigger('area_uuid');
-      form.setValue('latitude', "");
-      form.trigger('latitude');
-      form.setValue('longitude', "");
-      form.trigger('longitude');
-      
+      clearChosenArea();
+      setLookupLoading(false);
       return;
     }
 
-    setLoading(true);
-    
+    setLookupLoading(true);
     getPlacePredictions(query, country_name).then(result => {
-        setLoading(false);
-
+      if (id !== searchId.current) {
+        return;
+      }
       if (!result || result.length == 0) {
-        return null;
+        setPlaces([]);
+        return;
       }
 
-      setPlaces([]);
-
-      let a = [];
-      let filteredPlaces = [];
-
-      // political
-      for (const i of result) {
-
-        if (i.types.indexOf('country') > -1) {
+      const seen: string[] = [];
+      const filteredPlaces = [];
+      for (const place of result) {
+        if (!place?.types || place.types.indexOf('country') > -1) {
           continue;
         }
-
-        // to avoid duplicate
-
-        const b = i.structured_formatting.main_text + i.terms[i.terms.length - 1].value;
-
-        if (a.indexOf(b) > -1) {
+        const key = place.structured_formatting.main_text + place.terms[place.terms.length - 1].value;
+        if (seen.indexOf(key) > -1) {
           continue;
         }
-
-        a.push(b);
-
-        // show place to user
-
-        filteredPlaces.push(i);
+        seen.push(key);
+        filteredPlaces.push(place);
       }
-
+      if (id !== searchId.current) {
+        return;
+      }
       setPlaces(filteredPlaces);
+    }).catch(() => {
+      if (id === searchId.current) {
+        setPlaces([]);
+      }
+    }).finally(() => {
+      if (id === searchId.current) {
+        setLookupLoading(false);
+      }
     });
   }
 
@@ -239,25 +270,32 @@ export default function AreaPage() {
    * @param place
    */
   function placeSelected(place: any) {
- 
-    setLoading(true); 
+    const detailToken = detailId.current;
+    setLookupLoading(true);
 
     placeDetail(place).then((result: any) => {
-
-      setLoading(false);  
-
+      if (detailToken !== detailId.current) {
+        return;
+      }
       if (result.operation == 'success') {
         setArea(result.country, result.area, result.area.area_latitude, result.area.area_longitude);
       }
       else
       {
+        setPlaces([]);
         alertDialog({
           title: t("Error"),
           description: errorMessage(result.message),
         });
       }
+    }).catch(() => {
+      if (detailToken === detailId.current) {
+        setPlaces([]);
+      }
     }).finally(() => {
-        setLoading(false);  
+      if (detailToken === detailId.current) {
+        setLookupLoading(false);
+      }
     });
   }
 
@@ -306,10 +344,12 @@ export default function AreaPage() {
       return null;
     }
 
+    searchId.current += 1;
     setPlaces([]);
 
-    // reset search
-    form.setValue('query', langContent(area.area_name_en, area.area_name_ar));
+    const label = langContent(area.area_name_en, area.area_name_ar) || "";
+    selectedLabel.current = label;
+    form.setValue('query', label);
     form.trigger('query');
 
     /*this.area = area;
@@ -367,7 +407,7 @@ export default function AreaPage() {
     
     <Suspense fallback={<Loading />}> 
     <AuthLayout>
-        { !query.get('fromProfile') && <OnboardProgress arrProgress={[88, 0, 0]}></OnboardProgress> }
+        { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[88, 0, 0]}></OnboardProgress> }
 
         <h5 className="mt-[102px] mb-0 text-center text-[40px] font-bold leading-[56px]">
            { t("In which area do you currently live?") }
@@ -397,10 +437,10 @@ export default function AreaPage() {
                     type="text"
                     label={getPlaceholderText()}
                     autoComplete="off"
-                    onChange={() => setTimeout(() => getItems(), 500)}
+                    onChange={() => onQueryEdited()}
                     />
              
-                { !loading && places.length > 0 && <div className="border border-gray-300 rounded-lg overflow-hidden">
+                { !loading && !lookupLoading && places.length > 0 && <div className="border border-gray-300 rounded-lg overflow-hidden">
                     { places.map((place, index) => (
                         <div key={index} className="p-4 border-b border-gray-300 cursor-pointer"
                             onClick={() => placeSelected(place)}>
@@ -411,8 +451,8 @@ export default function AreaPage() {
                     ))}
                 </div> }
  
-            <SubmitButton disabled={!form.formState.isValid || loading } 
-                loading={loading}></SubmitButton>
+            <ProfileEditActions disabled={!form.formState.isValid || loading || lookupLoading } 
+                loading={loading || lookupLoading} />
             
           </form>
         </Form>

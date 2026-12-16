@@ -1,5 +1,6 @@
 import { store } from '@/store/store'; 
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
+import { editorRequestIsStale, profileReadIsCurrent, profileRevisionNow, type EditorRequestMark } from '@/providers/logged-in/profile-step';
 //import { map } from 'zod';
 import { saveAs } from 'file-saver';
 import { error404$, error500$, internetOffline$, userLogout$ } from './event.service';
@@ -27,6 +28,20 @@ axios.interceptors.request.use((config) => {
     const { isAuthenticated, token } = state.auth; // Access auth state
     const { language, mixpanel_distinct_id } = state.app; // Access app state
 
+    const currentToken = isAuthenticated ? (token ?? null) : null;
+    const sessionConfig = config as AxiosSessionConfig;
+    if (Object.prototype.hasOwnProperty.call(config, 'ownedSessionToken') && sessionConfig.ownedSessionToken !== currentToken) {
+        const blocked = new AxiosError(
+            'The queued write belongs to a previous sign-in',
+            AxiosError.ERR_CANCELED,
+            config,
+        );
+        (blocked as AxiosError & { ownedSessionBlocked?: boolean }).ownedSessionBlocked = true;
+        return Promise.reject(blocked);
+    }
+
+    sessionConfig.studentSessionToken = currentToken;
+
     if(isAuthenticated) {
         config.headers['Authorization'] = 'Bearer ' + token;
     } else {
@@ -43,7 +58,41 @@ axios.interceptors.response.use(async (response) => {
     return response;
 }, err => handleAxiosError(err));
 
+interface AxiosSessionConfig {
+    studentSessionToken?: string | null;
+    ownedSessionToken?: string | null;
+    profileReadTicket?: number;
+    profileRevision?: number;
+    editorRequest?: EditorRequestMark;
+}
+
+/** A response from an earlier student, an older profile read, or an abandoned editor attempt must not log out or redirect the current one. */
+export function httpResultIsStale(config: AxiosSessionConfig | undefined) {
+    if (!config) {
+        return false;
+    }
+    if (editorRequestIsStale(config.editorRequest, store.getState())) {
+        return true;
+    }
+    if (Object.prototype.hasOwnProperty.call(config, 'studentSessionToken')) {
+        const current = store.getState().auth.token ?? null;
+        if ((config.studentSessionToken ?? null) !== current) {
+            return true;
+        }
+    }
+    if (typeof config.profileReadTicket === 'number' && !profileReadIsCurrent(config.profileReadTicket)) {
+        return true;
+    }
+    if (typeof config.profileRevision === 'number' && config.profileRevision !== profileRevisionNow()) {
+        return true;
+    }
+    return false;
+}
+
 export async function handleAxiosError(err: any) {
+    if (err?.ownedSessionBlocked || httpResultIsStale(err?.config)) {
+        return Promise.reject(err);
+    }
     
     console.log("axios error:", err);
 

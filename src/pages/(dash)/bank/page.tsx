@@ -2,7 +2,7 @@
 
 // app/(dash)/update-bank/page.tsx
 
-import { profile, updateBankDetail } from '@/providers/logged-in/account.service';
+import { profile, reportProfileLoadError, updateBankDetail } from '@/providers/logged-in/account.service';
 import { useAppSelector } from '@/store/store';
 import { setUser } from '@/store/slices/userSlice';
 import { useAppDispatch } from '@/store/store';
@@ -62,6 +62,8 @@ const UpdateBankPage = () => {
         dispatch(setUser({ user: res }));
         form.setValue('benef_name', res.bank_account_name || "");
         form.setValue('iban', res.candidate_iban || "");
+      }).catch((error) => {
+        reportProfileLoadError(error);
       }).finally(() => {
         setLoading(false);
       });

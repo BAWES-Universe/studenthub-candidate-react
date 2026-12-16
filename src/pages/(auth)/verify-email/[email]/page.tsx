@@ -17,16 +17,16 @@ import OnboardFooter from "@/components/on-board/layout/footer";
 import SubmitButton from "@/components/ui/submit-button";
 import { Suspense, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";  
-import { resendVerificationEmail, verifyEmail } from "@/providers/auth.service";
+import { completeEmailVerification, completeResendVerification } from "@/providers/logged-in/email-submission";
 import { errorMessage, useQuery } from "@/utils/common";
-import { useAppDispatch } from "@/store/store";
-import { setCredentials, setUnVerifiedToken } from "@/store/slices/authSlice";
-import { setIsProfileCompleted, setUser } from "@/store/slices/userSlice";
+import { store } from "@/store/store";
 import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
-import { useIonRouter } from "@ionic/react";
+import { useIonRouter, useIonViewWillLeave } from "@ionic/react";
+import { beginEditorAction, beginResendOperation, editorAttemptIsActive, finishResendOperation, resendOperationIsCurrent, resendOperationOwnsScreen, showsRegistrationProgress, type ResendOperation } from "@/providers/logged-in/profile-step";
+import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import AuthLayout from "../../layout";
  
 declare global {
@@ -40,9 +40,13 @@ export default function VerifyEmailPage() {
   const { t } = useTranslation();
   
   const [loading, setLoading] = useState(false);
+  const [resendOp, setResendOp] = useState<ResendOperation | null>(null);
 
-  const router = useIonRouter();  
-  const dispatch = useAppDispatch();
+  const router = useIonRouter();
+  useIonViewWillLeave(() => {
+    setLoading(false);
+    setResendOp(null);
+  });
 
   //const params = useParams();
   const query = useQuery();
@@ -50,6 +54,7 @@ export default function VerifyEmailPage() {
   const params = useParams() as { email: string, code: string | null };
  
   const email: string = decodeURIComponent(params.email as string); // Access the dynamic parameter
+  const editorVisit = useEditorVisit(email);
   const code: string = params.code? decodeURIComponent(params.code as string): "";
 
   // 1. Define your form.
@@ -94,95 +99,89 @@ export default function VerifyEmailPage() {
     }
   }, []);
 
-  function resendCode() {
-    window.grecaptcha.ready(() => {
-      window.grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: any ) => {
-         
-        //todo: handle error on clicking multiple times
-        resendVerificationEmail(email, token).then(res => {
+  const resending = !!resendOp && resendOperationIsCurrent(resendOp, store.getState());
 
-          // reset timer
-          //runTimer = true;
-          //setTimer();
-    
-          /*const alert = await this.alertCtrl.create({
-            message: this.translateService.errorMessage(res.message),
-            buttons: [ok]
-          });
-          await alert.present();*/
-    
-          if (
-            res.operation != 'success' &&
-            (
-              res.errorCode == 1 || // if email already verified
-              res.errorCode == 3 // account not founnd
-            )
-          ) {
-            router.push('/');
-          }
-        });
+  function resendCode() {
+    const visitId = editorVisit.current;
+    const pathname = window.location.pathname;
+    const operation = beginResendOperation(visitId, pathname, store.getState());
+    if (!operation) {
+      return;
+    }
+    setResendOp(operation);
+    const report = (error: unknown) => {
+      if (!resendOperationIsCurrent(operation, store.getState())) {
+        return;
+      }
+      alertDialog({
+        title: t("Error"),
+        description: errorMessage(error instanceof Error ? error.message : error),
       });
-    });  
+    };
+    const finish = () => {
+      const owned = resendOperationOwnsScreen(operation);
+      finishResendOperation(operation);
+      setResendOp((current) => {
+        if (current && current.id !== operation.id) {
+          return current;
+        }
+        return owned ? null : current;
+      });
+    };
+    try {
+      window.grecaptcha.ready(() => {
+        window.grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: any ) => {
+          if (!resendOperationIsCurrent(operation, store.getState())) {
+            return;
+          }
+          return completeResendVerification({
+            visitId,
+            session: operation.session,
+            pathname,
+            email,
+            captchaToken: token,
+            operation,
+            push: (url) => router.push(url),
+            alert: (message) => alertDialog({
+              title: t("Error"),
+              description: errorMessage(message),
+            }),
+          });
+        }).catch((error: unknown) => {
+          report(error);
+        }).finally(finish);
+      });
+    } catch (error) {
+      report(error);
+      finish();
+    }
   }
 
   // 2. Define a submit handler.
   function onSubmit(values: z.infer<typeof formSchema>) {
     
     setLoading(true);
+    const editorAction = beginEditorAction(store.getState(), window.location.pathname, editorVisit.current);
 
     const code = values.c1 + values.c2 + values.c3 + values.c4;
 
-    verifyEmail(email, code).then(res => {
-      
-      if (res.operation == 'success') {
-
-        dispatch(setUnVerifiedToken({
-          token: null
-        }));
-        
-        // After successful login
-        dispatch(setCredentials({
-          token: res.token
-        }));
-
-        dispatch(setIsProfileCompleted({ 
-          isProfileCompleted: res.isProfileCompleted
-        }));
-
-        dispatch(setUser({
-          user: {
-            ...res.user,
-            candidate_email: res.email 
-          }
-        }));
-
-        if (res.isProfileCompleted) {
-          router.push('/');
-        } else if (query.get('fromProfile')) {
-          router.push('/profile');
-        } else {
-          router.push('/phone-number');
-        }
-
-      } else if (res.operation === 'error') {
-
-        alertDialog({
-          title: t("Error"),
-          description: errorMessage(res.message),
-        });
-
-        /*
-        todo: have alert
-        this.alertCtrl.create({
-          message: this.authService.errorMessage(res.message),
-          buttons: [this.translateService.transform('Okay')]
-        }).then(alert => {
-          alert.present();
-        });*/
-      }
-      
+    completeEmailVerification({
+      editorAction,
+      pathname: window.location.pathname,
+      email,
+      code,
+      fromHome: query.get('from') === 'home',
+      fromProfile: query.get('fromProfile') === '1',
+      fromLogin: query.get('from') === 'login',
+      push: (url, direction, action) => router.push(url, direction, action),
+      alert: (message) => alertDialog({
+        title: t("Error"),
+        description: errorMessage(message),
+      }),
     }).finally(() => {
-      setLoading(false);
+      if (editorAttemptIsActive(editorAction)) {
+        setLoading(false);
+      }
     });
 
     /**
@@ -221,7 +220,7 @@ export default function VerifyEmailPage() {
   return (
     <Suspense fallback={<Loading />}>
       <AuthLayout>  
-      { !query.get('fromProfile') && <OnboardProgress arrProgress={[22, 0, 0]}></OnboardProgress> }
+      { showsRegistrationProgress(query) && <OnboardProgress arrProgress={[22, 0, 0]}></OnboardProgress> }
 
       <h5 className="mt-[102px] mb-[8px] text-center text-[40px] font-bold leading-[56px]">
         {t('We’ve sent you a code on your email')}
@@ -304,8 +303,12 @@ export default function VerifyEmailPage() {
 
           <p className="text-[color:var(--Neutral-95,#23233D)] text-sm font-normal leading-5">
               {t("Didn’t receive a code?")}  &nbsp;
-              <a onClick={() => resendCode()} className="cursor-pointer no-underline text-primary">
-                {t("Resend Code")}
+              <a
+                onClick={() => resendCode()}
+                aria-busy={resending}
+                className={resending ? "pointer-events-none opacity-60 no-underline text-primary" : "cursor-pointer no-underline text-primary"}
+              >
+                {resending ? t("Loading...") : t("Resend Code")}
               </a>
           </p>
 

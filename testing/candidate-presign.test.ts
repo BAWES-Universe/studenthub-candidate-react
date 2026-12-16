@@ -1,6 +1,11 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
+import axios from '../src/providers/AxiosService';
+import { commitHeldResume, commitHeldVideo } from '../src/pages/(auth)/video/video-attachment';
+import { logout, setCredentials } from '../src/store/slices/authSlice';
+import { setUser } from '../src/store/slices/userSlice';
+import { store } from '../src/store/store';
 import {
     redactPresignedReplayEvent,
     redactPresignedUploadUrl,
@@ -13,6 +18,7 @@ import {
     PROFILE_PHOTO_MAX_BYTES,
     SINGLE_PUT_MAX_BYTES,
     TEMP_UPLOAD_HOST,
+    allowsUploadTarget,
     candidateUploadError,
     getPublicFileMetadata,
     startCandidateUpload,
@@ -181,6 +187,7 @@ describe('candidate presign', () => {
             'src/pages/(auth)/personal-photo/page.tsx',
             'src/pages/(auth)/civil-id/page.tsx',
             'src/pages/(auth)/video/page.tsx',
+            'src/pages/(auth)/video/video-attachment.ts',
         ].map(read).join('\n');
         expect(sources).not.toContain('/aws/config');
         expect(sources).not.toContain('accessKeyId');
@@ -190,11 +197,61 @@ describe('candidate presign', () => {
         expect(sources).toContain("uploadFileToTempS3(file, 'civil_id')");
         expect(sources).toContain("uploadFileToTempS3(file, 'resume')");
         expect(sources).toContain("uploadFileToTempS3(file, 'video')");
-        expect(read('src/pages/(auth)/video/page.tsx')).toContain('updateResume(res.Key)');
-        expect(read('src/pages/(auth)/video/page.tsx')).toContain('updateVideo(res.Key)');
-        expect(read('src/pages/(auth)/civil-id/page.tsx')).toContain('updateCivilPhotoFront(response.Key)');
-        expect(read('src/pages/(auth)/civil-id/page.tsx')).toContain('updateCivilPhotoBack(response.Key)');
+        expect(read('src/pages/(auth)/video/page.tsx')).toContain('commitHeldResume(attempt, upload)');
+        expect(read('src/pages/(auth)/video/page.tsx')).toContain('commitHeldVideo(attempt, upload)');
+        expect(read('src/pages/(auth)/video/video-attachment.ts')).toContain('updateResume');
+        expect(read('src/pages/(auth)/video/video-attachment.ts')).toContain('updateVideo');
+        expect(read('src/pages/(auth)/civil-id/page.tsx')).toContain('updateCivilPhotoFront(response.Key, request)');
+        expect(read('src/pages/(auth)/civil-id/page.tsx')).toContain('updateCivilPhotoBack(response.Key, request)');
         expect(read('src/pages/(auth)/personal-photo/page.tsx')).toContain('response.Key');
+    });
+
+    it('sends the uploaded resume and video keys for the student who started them', async () => {
+        const original = axios.defaults.adapter;
+        const writes: Array<{ url: string; body: string; authorization: string }> = [];
+        axios.defaults.adapter = (config) => {
+            const headers = config.headers as { get?: (name: string) => unknown; Authorization?: unknown };
+            const authorization = headers && typeof headers.get === 'function'
+                ? String(headers.get('Authorization') || '')
+                : String(headers?.Authorization || '');
+            writes.push({
+                url: String(config.url),
+                body: typeof config.data === 'string' ? config.data : JSON.stringify(config.data ?? ''),
+                authorization,
+            });
+            return Promise.resolve({ data: { operation: 'success' }, status: 200, statusText: 'OK', headers: {}, config });
+        };
+        store.dispatch(setCredentials({ token: 'token-presign-a' }));
+        store.dispatch(setUser({ user: { candidate_id: 78 } }));
+        try {
+            const attempt = { token: 'token-presign-a', candidateId: '78' };
+            const resume = await commitHeldResume(attempt, { done: async () => ({ Key: 'cv-student-a.pdf' }) });
+            const video = await commitHeldVideo(attempt, { done: async () => ({ Key: 'intro-student-a.webm' }) });
+            expect(resume.status).toBe('completed');
+            expect(video.status).toBe('completed');
+            expect(writes).toEqual([
+                expect.objectContaining({
+                    url: expect.stringContaining('/account/update-resume'),
+                    body: expect.stringContaining('cv-student-a.pdf'),
+                    authorization: 'Bearer token-presign-a',
+                }),
+                expect.objectContaining({
+                    url: expect.stringContaining('/account/video'),
+                    body: expect.stringContaining('intro-student-a.webm'),
+                    authorization: 'Bearer token-presign-a',
+                }),
+            ]);
+            writes.length = 0;
+            store.dispatch(setCredentials({ token: 'token-presign-b' }));
+            store.dispatch(setUser({ user: { candidate_id: 79 } }));
+            const blocked = await commitHeldResume(attempt, { done: async () => ({ Key: 'cv-student-a.pdf' }) });
+            expect(blocked.status).toBe('blocked');
+            expect(writes).toEqual([]);
+        } finally {
+            store.dispatch(logout());
+            store.dispatch(setUser({ user: null }));
+            axios.defaults.adapter = original;
+        }
     });
 
     it('uses an anonymous HEAD for resume metadata and hides it when that fails', async () => {
@@ -303,5 +360,20 @@ describe('candidate telemetry redaction', () => {
         const cleaned = redactPresignedUploadUrl(mixed);
         expect(cleaned).not.toContain('syntheticrawvalue');
         expect(cleaned.toLowerCase()).toContain('x-amz-signature=%5bredacted%5d');
+    });
+});
+
+describe('upload target', () => {
+    const awsUpload = 'https://' + TEMP_UPLOAD_HOST + '/front.png';
+    const localUpload = 'http://127.0.0.1:22180/front.png';
+
+    it('keeps a hosted API on the temporary bucket', () => {
+        expect(allowsUploadTarget('https://student.api.studenthub.co/v1', awsUpload, awsUpload)).toBe(true);
+        expect(allowsUploadTarget('https://student.api.studenthub.co/v1', localUpload, localUpload)).toBe(false);
+    });
+
+    it('keeps a local API on loopback storage', () => {
+        expect(allowsUploadTarget('http://127.0.0.1:22080/v1', localUpload, localUpload)).toBe(true);
+        expect(allowsUploadTarget('http://127.0.0.1:22080/v1', awsUpload, awsUpload)).toBe(false);
     });
 });

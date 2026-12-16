@@ -9,7 +9,7 @@ import { unreadCount } from "@/providers/logged-in/chat.service";
 import { alertCount$, alertUpdate$, setOneSignal$, userLogin$, userLogout$ } from "@/providers/event.service";
 
 import { loginByKey } from "@/providers/auth.service";
-import { getJobSearchStatus, profile } from "@/providers/logged-in/account.service";
+import { getJobSearchStatus, profile, profileResponseIsStale } from "@/providers/logged-in/account.service";
 import { setUser } from "@/store/slices/userSlice";
 import { clickCampaign } from "@/providers/campaign.service";
 import { setCampaignId, setTotalUnreadActivity, setTotalUnreadMessages } from "@/store/slices/appSlice";
@@ -77,6 +77,10 @@ export async function initializeApp(urlParams: any) {
           name: res.candidate_name,
           email: res.candidate_email,
         });
+      }).catch(error => {
+        if (!profileResponseIsStale(error)) {
+          console.error(error);
+        }
       });
 
       oneSignalActionBasedOnStatus();
@@ -94,6 +98,7 @@ export async function initializeApp(urlParams: any) {
     userLogout$.subscribe((logoutReason) => {
 
       store.dispatch(logout());
+      store.dispatch(setUser({ user: null }));
  
       if (alertSubscription) {
         clearInterval(alertSubscription);
