@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ProfileSessionError } from '../src/providers/logged-in/account.service';
-import { applyCivilRemoval, bindCivilReplacementUploads, runExistingCivilSave, userWithoutCivilPhoto } from '../src/providers/logged-in/civil-id-save';
+import { applyCivilRemoval, bindCivilReplacementUploads, civilCardSnapshot, confirmedCivilRefresh, openingProfileMayApply, runExistingCivilSave, storeStillHasOpeningCard, userWithoutCivilPhoto } from '../src/providers/logged-in/civil-id-save';
 
 describe('existing civil id save session', () => {
     it('does not submit after the sign-in changes during a delayed upload', async () => {
@@ -56,8 +56,9 @@ describe('existing civil id save session', () => {
         expect(finished).toBe(false);
     });
 
-    it('keeps the entered values when the follow-up read fails for the same sign-in', async () => {
+    it('reports a failed refresh without closing the save as a completed profile', async () => {
         let usedEntered = false;
+        let source: string | undefined;
 
         const outcome = await runExistingCivilSave({
             startedToken: 'student-a',
@@ -67,13 +68,15 @@ describe('existing civil id save session', () => {
             readProfile: async () => {
                 throw new Error('network');
             },
-            onSaved: (_profile, fallback) => {
+            onSaved: (_profile, fallback, reported) => {
                 usedEntered = fallback;
+                source = reported;
             },
         });
 
         expect(outcome.status).toBe('saved');
-        expect(usedEntered).toBe(true);
+        expect(usedEntered).toBe(false);
+        expect(source).toBe('refresh-failed');
     });
 
     it('does not upload the back after the sign-in changes between the two photos', async () => {
@@ -183,5 +186,38 @@ describe('existing civil id save session', () => {
         expect(afterBoth.candidate_civil_photo_front).toBeNull();
         expect(afterBoth.candidate_civil_photo_back).toBeNull();
         expect(staleBack.candidate_civil_photo_front).toBe('front.png');
+    });
+});
+
+describe('civil id refresh decisions', () => {
+    const before = civilCardSnapshot({
+        candidate_civil_id: '290010112345',
+        candidate_civil_expiry_date: '2028-10-14',
+        candidate_civil_photo_front: 'old-front.png',
+        candidate_civil_photo_back: 'old-back.png',
+    });
+    const submitted = civilCardSnapshot({
+        candidate_civil_id: '290010113031',
+        candidate_civil_expiry_date: '2031-01-01',
+        candidate_civil_photo_front: 'new-front.png',
+        candidate_civil_photo_back: 'old-back.png',
+    });
+
+    it('does not let a profile read that started first erase an acknowledged upload', () => {
+        expect(openingProfileMayApply(0, 1)).toBe(false);
+        expect(openingProfileMayApply(1, 1)).toBe(true);
+    });
+
+    it('treats the card from before Save as a cache and a different card as fresh', () => {
+        expect(confirmedCivilRefresh(before, submitted, before)).toBe(false);
+        expect(confirmedCivilRefresh(before, submitted, submitted)).toBe(true);
+        expect(confirmedCivilRefresh(before, submitted, civilCardSnapshot({
+            candidate_civil_id: '290010119999',
+            candidate_civil_expiry_date: '2032-06-01',
+            candidate_civil_photo_front: 'staff-front.png',
+            candidate_civil_photo_back: 'staff-back.png',
+        }))).toBe(true);
+        expect(storeStillHasOpeningCard(before, submitted, before)).toBe(true);
+        expect(storeStillHasOpeningCard(before, submitted, submitted)).toBe(false);
     });
 });

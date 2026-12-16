@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { describeNextProfileStep, profile, ProfileSessionError, reportProfileLoadError, removeCivilPhotoBack, removeCivilPhotoFront, updateCivilIdAndExpiryDate, updateCivilPhotoBack, updateCivilPhotoFront } from "@/providers/logged-in/account.service";
 import { civilExpiryProblem, civilIdEditRequest, civilPhotoDisplayUrl, civilPhotoSidePresent, dateForStoredCivilExpiry, kuwaitCalendarDay, retainCivilPhotoKey } from "@/providers/logged-in/civil-id-display";
-import { applyCivilRemoval, beginCivilSave, bindCivilReplacementUploads, civilSaveIsLatest, runExistingCivilSave, userWithoutCivilPhoto } from "@/providers/logged-in/civil-id-save";
+import { applyCivilRemoval, beginCivilSave, bindCivilReplacementUploads, civilCardSnapshot, civilSaveIsLatest, confirmedCivilRefresh, openingProfileMayApply, runExistingCivilSave, storeStillHasOpeningCard, userWithoutCivilPhoto } from "@/providers/logged-in/civil-id-save";
 import { editorVisitIsCurrent, leaveProfileStep } from "@/providers/logged-in/profile-step";
 import { useEditorVisit } from "@/providers/logged-in/use-editor-visit";
 import { store } from "@/store/store";
@@ -47,6 +47,14 @@ export default function CivilIdPage() {
   const [photoSavedNow, setPhotoSavedNow] = useState(false);
   const [saving, setSaving] = useState(false);
   const [profileStatus, setProfileStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const profilePhase = useRef<'loading' | 'ready' | 'failed'>('loading');
+  const acknowledgedUploads = useRef(0);
+  const [refreshUnconfirmed, setRefreshUnconfirmed] = useState(false);
+  const [checkingSavedCard, setCheckingSavedCard] = useState(false);
+  const checkingRefresh = useRef(false);
+  const acknowledgedDraft = useRef<{ id: string; expiry: string; front: File | null; back: File | null } | null>(null);
+  const checkTicket = useRef(0);
+  const retryUnconfirmedRefresh = useRef<() => Promise<void>>(async () => undefined);
   const reconcileAttempts = useRef(0);
   const [pendingFrontUrl, setPendingFrontUrl] = useState<string | null>(null);
   const [pendingBackUrl, setPendingBackUrl] = useState<string | null>(null);
@@ -63,6 +71,11 @@ export default function CivilIdPage() {
   });
   const profileLoad = useRef(0);
   const profileReady = useRef(false);
+
+  function markProfilePhase(next: 'loading' | 'ready' | 'failed') {
+    profilePhase.current = next;
+    setProfileStatus(next);
+  }
   const onEnter = useRef<() => void>(() => undefined);
   const editorVisit = useEditorVisit();
   const openedVisit = useRef(0);
@@ -175,6 +188,15 @@ export default function CivilIdPage() {
         candidate_civil_photo_front_url: photoUrl(user?.candidate_civil_photo_front),
     },
   });
+  const watchedCivilId = form.watch('candidate_civil_id');
+  const watchedExpiry = form.watch('candidate_civil_expiry_date');
+  const savedDraft = acknowledgedDraft.current;
+  const draftBlocksCheck = Boolean(refreshUnconfirmed && savedDraft && (
+    String(watchedCivilId || '') !== savedDraft.id
+    || (watchedExpiry instanceof Date ? kuwaitCalendarDay(watchedExpiry) : '') !== savedDraft.expiry
+    || pendingFrontFile.current !== savedDraft.front
+    || pendingBackFile.current !== savedDraft.back
+  ));
 
   function rememberSavedCard(record: {
     candidate_civil_id?: string | null;
@@ -261,7 +283,9 @@ export default function CivilIdPage() {
     savedExpiry.current = undefined;
     savedCard.current = { id: '', front: '', back: '' };
     profileReady.current = false;
-    setProfileStatus('loading');
+    acknowledgedUploads.current = 0;
+    setRefreshUnconfirmed(false);
+    markProfilePhase('loading');
     form.reset({
       candidate_civil_id: '',
       candidate_civil_expiry_date: undefined as never,
@@ -277,14 +301,20 @@ export default function CivilIdPage() {
     const owner = currentSignIn();
     if (!owner.token) {
       profileReady.current = false;
-      setProfileStatus('failed');
+      markProfilePhase('failed');
       setLoading(false);
       return;
     }
     setLoading(true);
-    setProfileStatus('loading');
+    markProfilePhase('loading');
+    const seenUploads = acknowledgedUploads.current;
     profile().then(async (res) => {
       if (loadId !== profileLoad.current || !stillOwner(owner)) {
+        return;
+      }
+      if (!openingProfileMayApply(seenUploads, acknowledgedUploads.current)) {
+        profileReady.current = true;
+        markProfilePhase('ready');
         return;
       }
       reconcileAttempts.current = 0;
@@ -294,7 +324,7 @@ export default function CivilIdPage() {
       rememberSavedCard(res);
       if (pendingFrontFile.current || pendingBackFile.current) {
         profileReady.current = true;
-        setProfileStatus('ready');
+        markProfilePhase('ready');
         return;
       }
       form.setValue('candidate_civil_id', res.candidate_civil_id || '');
@@ -305,7 +335,7 @@ export default function CivilIdPage() {
       form.setValue('candidate_civil_photo_front_url', photoUrl(res.candidate_civil_photo_front) ?? null);
       await form.trigger();
       profileReady.current = true;
-      setProfileStatus('ready');
+      markProfilePhase('ready');
     }).catch((error) => {
       if (loadId !== profileLoad.current || !stillOwner(owner)) {
         return;
@@ -326,7 +356,7 @@ export default function CivilIdPage() {
         reportProfileLoadError(error);
       }
       profileReady.current = false;
-      setProfileStatus('failed');
+      markProfilePhase('failed');
     }).finally(() => {
       if (loadId === profileLoad.current) {
         setLoading(false);
@@ -433,12 +463,34 @@ export default function CivilIdPage() {
       return;
     }
     setSaving(true);
+    setRefreshUnconfirmed(false);
+    checkTicket.current += 1;
+    checkingRefresh.current = false;
+    setCheckingSavedCard(false);
     const saveId = beginCivilSave();
+    const beforeCard = civilCardSnapshot(store.getState().user.user);
     const visitAtSave = editorVisit.current;
     const startedToken = store.getState().auth.token;
     const date = kuwaitCalendarDay(values.candidate_civil_expiry_date);
     const capturedFront = pendingFrontFile.current;
     const capturedBack = pendingBackFile.current;
+    const draftChangedSinceSave = () => {
+      const saved = acknowledgedDraft.current;
+      if (!saved) {
+        return false;
+      }
+      const expiryNow = form.getValues('candidate_civil_expiry_date');
+      return String(form.getValues('candidate_civil_id') || '') !== saved.id
+        || (expiryNow instanceof Date ? kuwaitCalendarDay(expiryNow) : '') !== saved.expiry
+        || pendingFrontFile.current !== saved.front
+        || pendingBackFile.current !== saved.back;
+    };
+    acknowledgedDraft.current = {
+      id: String(values.candidate_civil_id || ''),
+      expiry: date,
+      front: capturedFront,
+      back: capturedBack,
+    };
     const replacement = bindCivilReplacementUploads({
       front: editingExisting ? capturedFront : null,
       back: editingExisting ? capturedBack : null,
@@ -480,8 +532,8 @@ export default function CivilIdPage() {
       }
       rememberSavedCard(current);
       const storedExpiry = savedExpiry.current;
-      const draftChanged = pendingFrontFile.current !== capturedFront || pendingBackFile.current !== capturedBack;
-      if (draftChanged) {
+      if (draftChangedSinceSave()) {
+        releaseSubmittedFiles(current);
         return;
       }
       if (pendingFrontFile.current === capturedFront) {
@@ -507,10 +559,140 @@ export default function CivilIdPage() {
       form.trigger();
     };
 
-    const finishSave = (record: Record<string, unknown> | null) => {
-      if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+    const ownsSave = () => civilSaveIsLatest(saveId) && store.getState().auth.token === startedToken;
+
+    const submittedCard = () => civilCardSnapshot(enteredRecord());
+
+    const openingCardRemains = () => storeStillHasOpeningCard(
+      beforeCard,
+      submittedCard(),
+      civilCardSnapshot(store.getState().user.user),
+    );
+
+    const storeHasNewerCard = () => {
+      const current = civilCardSnapshot(store.getState().user.user);
+      const submitted = submittedCard();
+      if (!current || !submitted || !beforeCard) {
+        return false;
+      }
+      const matches = (left: typeof current, right: typeof current) => left.id === right.id
+        && left.expiry === right.expiry
+        && left.front === right.front
+        && left.back === right.back;
+      return !matches(current, beforeCard) && !matches(current, submitted);
+    };
+
+    const acceptRecord = (record: Record<string, unknown> | null) => confirmedCivilRefresh(
+      beforeCard,
+      submittedCard(),
+      civilCardSnapshot(record),
+    );
+
+    const writeSubmitted = (submitted: Record<string, unknown>) => {
+      form.setValue('candidate_civil_id', String(submitted.candidate_civil_id || ''));
+      form.setValue('candidate_civil_expiry_date', dateForStoredCivilExpiry(submitted.candidate_civil_expiry_date as string) as never);
+      form.setValue('candidate_civil_photo_front', String(submitted.candidate_civil_photo_front || ''));
+      form.setValue('candidate_civil_photo_back', String(submitted.candidate_civil_photo_back || ''));
+      form.setValue('candidate_civil_photo_front_url', photoUrl(String(submitted.candidate_civil_photo_front || '')) ?? null);
+      form.setValue('candidate_civil_photo_back_url', photoUrl(String(submitted.candidate_civil_photo_back || '')) ?? null);
+      setFrontPreviewFailed(false);
+      setBackPreviewFailed(false);
+      form.trigger();
+    };
+
+    const clearCapturedPreview = () => {
+      if (pendingFrontFile.current === capturedFront) {
+        if (pendingFrontUrlRef.current) {
+          URL.revokeObjectURL(pendingFrontUrlRef.current);
+        }
+        pendingFrontFile.current = null;
+        setPendingFrontUrl(null);
+      }
+      if (pendingBackFile.current === capturedBack) {
+        if (pendingBackUrlRef.current) {
+          URL.revokeObjectURL(pendingBackUrlRef.current);
+        }
+        pendingBackFile.current = null;
+        setPendingBackUrl(null);
+      }
+    };
+
+    const releaseSubmittedFiles = (record: object | null) => {
+      const frontHeld = pendingFrontFile.current !== null && pendingFrontFile.current === capturedFront;
+      const backHeld = pendingBackFile.current !== null && pendingBackFile.current === capturedBack;
+      clearCapturedPreview();
+      if (acknowledgedDraft.current) {
+        acknowledgedDraft.current = {
+          ...acknowledgedDraft.current,
+          front: frontHeld ? null : acknowledgedDraft.current.front,
+          back: backHeld ? null : acknowledgedDraft.current.back,
+        };
+      }
+      if (!record) {
         return;
       }
+      const saved = record as Record<string, unknown>;
+      if (frontHeld) {
+        const key = String(saved.candidate_civil_photo_front || '');
+        form.setValue('candidate_civil_photo_front', key);
+        form.setValue('candidate_civil_photo_front_url', photoUrl(key) ?? null);
+        setFrontPreviewFailed(false);
+      }
+      if (backHeld) {
+        const key = String(saved.candidate_civil_photo_back || '');
+        form.setValue('candidate_civil_photo_back', key);
+        form.setValue('candidate_civil_photo_back_url', photoUrl(key) ?? null);
+        setBackPreviewFailed(false);
+      }
+    };
+
+    const retainSubmitted = () => {
+      if (!ownsSave()) {
+        return;
+      }
+      const submitted = enteredRecord();
+      if (!submitted) {
+        return;
+      }
+      dispatch(setUser({ user: submitted }));
+      rememberSavedCard(submitted);
+      const textDraftRemains = draftChangedSinceSave();
+      if (!textDraftRemains) {
+        clearCapturedPreview();
+        writeSubmitted(submitted);
+        acknowledgedDraft.current = {
+          id: String(submitted.candidate_civil_id || ''),
+          expiry: date,
+          front: pendingFrontFile.current,
+          back: pendingBackFile.current,
+        };
+      } else {
+        releaseSubmittedFiles(submitted);
+      }
+      if (!editorVisitIsCurrent(window.location.pathname, visitAtSave) || !editorActive.current) {
+        return;
+      }
+      setRefreshUnconfirmed(true);
+    };
+
+    const finishSave = (record: Record<string, unknown> | null) => {
+      if (!ownsSave()) {
+        return;
+      }
+      if (draftChangedSinceSave()) {
+        setRefreshUnconfirmed(false);
+        if (record) {
+          dispatch(setUser({ user: record }));
+          const remembered = savedCardForThisStudent();
+          if (remembered) {
+            rememberSavedCard(remembered);
+          }
+        }
+        releaseSubmittedFiles(record || store.getState().user.user);
+        return;
+      }
+      acknowledgedDraft.current = null;
+      setRefreshUnconfirmed(false);
       if (record) {
         dispatch(setUser({ user: record }));
         const remembered = savedCardForThisStudent();
@@ -552,6 +734,34 @@ export default function CivilIdPage() {
       }
     };
 
+    retryUnconfirmedRefresh.current = async () => {
+      if (!ownsSave() || checkingRefresh.current || draftChangedSinceSave()) {
+        return;
+      }
+      const ticket = ++checkTicket.current;
+      checkingRefresh.current = true;
+      setCheckingSavedCard(true);
+      try {
+        const fresh = await profile();
+        if (!ownsSave() || checkTicket.current !== ticket) {
+          return;
+        }
+        if (acceptRecord(fresh)) {
+          setRefreshUnconfirmed(false);
+          finishSave(fresh);
+        }
+      } catch (error) {
+        if (!ownsSave() || checkTicket.current !== ticket || error instanceof ProfileSessionError) {
+          return;
+        }
+      } finally {
+        if (checkTicket.current === ticket) {
+          checkingRefresh.current = false;
+          setCheckingSavedCard(false);
+        }
+      }
+    };
+
     try {
       const outcome = await runExistingCivilSave({
         startedToken,
@@ -577,34 +787,65 @@ export default function CivilIdPage() {
         },
         readProfile: () => profile(),
         onSaved: async (latest, _usedEnteredValues, source) => {
-          if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+          if (!ownsSave()) {
+            return;
+          }
+          if (source === 'refresh-failed') {
+            if (storeHasNewerCard()) {
+              showStoredCard();
+            } else {
+              retainSubmitted();
+            }
             return;
           }
           if (source === 'superseded') {
             try {
               const fresh = await profile();
-              if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+              if (!ownsSave()) {
                 return;
               }
-              finishSave(fresh);
+              if (acceptRecord(fresh)) {
+                finishSave(fresh);
+              } else if (openingCardRemains()) {
+                retainSubmitted();
+              } else {
+                finishSave(null);
+              }
             } catch (error) {
-              if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+              if (!ownsSave()) {
                 return;
               }
               if (error instanceof ProfileSessionError) {
                 if (error.reason === 'superseded') {
-                  finishSave(null);
+                  if (openingCardRemains()) {
+                    retainSubmitted();
+                  } else {
+                    finishSave(null);
+                  }
                 }
                 return;
               }
-              showStoredCard();
+              if (openingCardRemains()) {
+                retainSubmitted();
+              } else {
+                showStoredCard();
+              }
             }
             return;
           }
-          if (!civilSaveIsLatest(saveId) || store.getState().auth.token !== startedToken) {
+          if (!latest) {
+            finishSave(enteredRecord());
             return;
           }
-          finishSave(!latest ? enteredRecord() : latest);
+          if (acceptRecord(latest)) {
+            finishSave(latest);
+            return;
+          }
+          if (openingCardRemains()) {
+            retainSubmitted();
+            return;
+          }
+          finishSave(latest);
         },
       });
 
@@ -713,6 +954,7 @@ export default function CivilIdPage() {
     if (!current) {
       return;
     }
+    acknowledgedUploads.current += 1;
     const saved = {
       ...current,
       candidate_civil_id: res.candidate_civil_id,
@@ -748,7 +990,7 @@ export default function CivilIdPage() {
     form.trigger();
     setPhotoSavedNow(true);
     profileReady.current = true;
-    setProfileStatus('ready');
+    markProfilePhase('ready');
     toast({
       title: t('Photo saved'),
       description: t('This photo is already on your profile. Cancel will not remove it. Enter the ID number and expiry again, then choose Save changes.'),
@@ -757,7 +999,9 @@ export default function CivilIdPage() {
 
   function beginGuidedUpload(file: File, side: 'front' | 'back') {
     const owner = currentSignIn();
-    if (!stillOwner(owner)) {
+    // The picker stays closed until the opening profile is ready. A change that
+    // still arrives is kept: the profile read that started first must not erase it.
+    if (!stillOwner(owner) || profilePhase.current === 'failed') {
       return;
     }
     if (side === 'front') {
@@ -902,6 +1146,7 @@ export default function CivilIdPage() {
                     type="file"
                     id="frontIdUpload"
                     className="hidden"
+                    disabled={profileStatus !== 'ready'}
                     accept={CANDIDATE_IMAGE_ACCEPT}
                     onChange={(e) => {
                         const file = e.target.files?.[0];
@@ -929,7 +1174,12 @@ export default function CivilIdPage() {
                     }}
                 />
 
-                <a onClick={() => document.getElementById('frontIdUpload')?.click()} 
+                <a onClick={() => {
+                  if (profilePhase.current !== 'ready') {
+                    return;
+                  }
+                  document.getElementById('frontIdUpload')?.click();
+                }} 
                   className="text-[color:var(--Blue-Tint-Main,#4C70F2)]  text-xs font-medium leading-4 mt-[16px] block cursor-pointer">
                     { uploadingFrontId ? t("Uploading...") : t("Upload ID Front") }
                 </a>
@@ -1015,6 +1265,7 @@ export default function CivilIdPage() {
                     type="file"
                     id="backIdUpload"
                     className="hidden"
+                    disabled={profileStatus !== 'ready'}
                     accept={CANDIDATE_IMAGE_ACCEPT}
                     onChange={(e) => {
                         const file = e.target.files?.[0];
@@ -1040,7 +1291,12 @@ export default function CivilIdPage() {
                         }
                     }}
                 />
-                <a onClick={() => document.getElementById('backIdUpload')?.click()} className="text-[color:var(--Blue-Tint-Main,#4C70F2)] text-center text-xs font-medium leading-4 mt-[16px] block cursor-pointer">
+                <a onClick={() => {
+                  if (profilePhase.current !== 'ready') {
+                    return;
+                  }
+                  document.getElementById('backIdUpload')?.click();
+                }} className="text-[color:var(--Blue-Tint-Main,#4C70F2)] text-center text-xs font-medium leading-4 mt-[16px] block cursor-pointer">
                     { uploadingBackId ? t("Uploading...") : t("Upload ID Back") }
                 </a>
             </div> }
@@ -1156,6 +1412,13 @@ export default function CivilIdPage() {
               <div role="alert">
                 <p className="text-sm text-destructive">{t("We couldn't confirm your Civil ID. Try again before saving.")}</p>
                 <Button type="button" variant="outline" className="mt-3" onClick={retryProfile}>{t('Try again')}</Button>
+              </div>}
+            {refreshUnconfirmed &&
+              <div role="status">
+                <p className="text-sm text-[#4B4B61]">{t('Civil ID was saved, but the profile could not be refreshed. The details you entered are still here.')}</p>
+                <Button type="button" variant="outline" className="mt-3" disabled={checkingSavedCard || draftBlocksCheck} onClick={() => { void retryUnconfirmedRefresh.current(); }}>
+                  {checkingSavedCard ? t('Checking the saved card...') : t('Check again')}
+                </Button>
               </div>}
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end sm:items-start gap-3">
               { editingExisting &&

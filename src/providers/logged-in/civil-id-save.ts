@@ -6,7 +6,7 @@ export type CivilSaveOutcome =
     | { status: 'upload-failed' }
     | { status: 'rejected'; message: unknown };
 
-export type CivilSaveSource = 'profile' | 'entered' | 'superseded';
+export type CivilSaveSource = 'profile' | 'entered' | 'superseded' | 'refresh-failed';
 
 let nextCivilSaveId = 0;
 
@@ -18,6 +18,85 @@ export function beginCivilSave(): number {
 
 export function civilSaveIsLatest(saveId: number): boolean {
     return saveId === nextCivilSaveId;
+}
+
+export type CivilCardSnapshot = {
+    id: string;
+    expiry: string;
+    front: string;
+    back: string;
+};
+
+/** The Civil ID fields a profile body can replace. The expiry is the calendar day only. */
+export function civilCardSnapshot(record: {
+    candidate_civil_id?: string | null;
+    candidate_civil_expiry_date?: string | null;
+    candidate_civil_photo_front?: string | null;
+    candidate_civil_photo_back?: string | null;
+} | null | undefined): CivilCardSnapshot | null {
+    if (!record) {
+        return null;
+    }
+    return {
+        id: String(record.candidate_civil_id || '').trim(),
+        expiry: String(record.candidate_civil_expiry_date || '').slice(0, 10),
+        front: String(record.candidate_civil_photo_front || '').trim(),
+        back: String(record.candidate_civil_photo_back || '').trim(),
+    };
+}
+
+export function sameCivilCard(left: CivilCardSnapshot | null, right: CivilCardSnapshot | null): boolean {
+    if (!left || !right) {
+        return false;
+    }
+    return left.id === right.id
+        && left.expiry === right.expiry
+        && left.front === right.front
+        && left.back === right.back;
+}
+
+/**
+ * A profile read started before an upload finished must not replace that photo.
+ * A read started after the upload may apply.
+ */
+export function openingProfileMayApply(uploadsWhenReadStarted: number, uploadsNow: number): boolean {
+    return uploadsNow === uploadsWhenReadStarted;
+}
+
+/**
+ * The card we had before Save is an unchanged cache.
+ * The submitted card, or any other card, is a fresh record.
+ */
+export function confirmedCivilRefresh(
+    before: CivilCardSnapshot | null,
+    submitted: CivilCardSnapshot | null,
+    received: CivilCardSnapshot | null,
+): boolean {
+    if (!received || !submitted) {
+        return false;
+    }
+    if (sameCivilCard(received, submitted)) {
+        return true;
+    }
+    if (before && sameCivilCard(received, before)) {
+        return false;
+    }
+    return true;
+}
+
+/** True when the store still shows the card from before this Save. */
+export function storeStillHasOpeningCard(
+    before: CivilCardSnapshot | null,
+    submitted: CivilCardSnapshot | null,
+    current: CivilCardSnapshot | null,
+): boolean {
+    if (!before || !current || !submitted) {
+        return false;
+    }
+    if (sameCivilCard(current, submitted)) {
+        return false;
+    }
+    return sameCivilCard(current, before);
 }
 
 /**
@@ -83,6 +162,7 @@ export async function runExistingCivilSave<T>(deps: {
     let profile: T | null = null;
     let usedEnteredValues = false;
     let superseded = false;
+    let refreshFailed = false;
     try {
         profile = await deps.readProfile();
     } catch (error) {
@@ -98,7 +178,7 @@ export async function runExistingCivilSave<T>(deps: {
             }
             superseded = true;
         } else {
-            usedEnteredValues = true;
+            refreshFailed = true;
         }
     }
 
@@ -108,6 +188,11 @@ export async function runExistingCivilSave<T>(deps: {
 
     if (superseded) {
         await deps.onSaved(null, false, 'superseded');
+        return { status: 'saved' };
+    }
+
+    if (refreshFailed) {
+        await deps.onSaved(null, false, 'refresh-failed');
         return { status: 'saved' };
     }
 
