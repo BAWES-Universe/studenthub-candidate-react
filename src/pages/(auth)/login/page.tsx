@@ -22,9 +22,9 @@ import { useTranslation } from "react-i18next";
 import Loading from "./loading";
 import AuthLayout from "../layout"
 import { alertDialog } from "@/hooks/use-alert-dialog";
+import { getRecaptchaToken } from "@/utils/recaptcha";
 //import { useQuery } from "@/utils/common"
 
-declare let grecaptcha: any;
 
 export default function LoginPage() {
 
@@ -74,17 +74,21 @@ export default function LoginPage() {
 
     setLoading(true);
 
-    grecaptcha.ready(() => {
-      grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: string) => {
+    getRecaptchaToken('submit').then((token: string) => {
 
-        const params = {
-          ...values, 
-          token: token
-        };
+      const params = {
+        ...values, 
+        token: token
+      };
 
-        onValidCaptcha(params);
+      onValidCaptcha(params);
+    }, () => {
+      setLoading(false);
+      alertDialog({
+        title: t("Error"),
+        description: t("Unable to verify that you are human. Please disable any ad blockers, check your connection and try again."),
       });
-    });  
+    });
   } 
 
   function onValidCaptcha(values: any) {
