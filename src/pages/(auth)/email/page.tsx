@@ -25,8 +25,8 @@ import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
 import AuthLayout from "../layout";
+import { getRecaptchaToken } from "@/utils/recaptcha";
 
-declare let grecaptcha: any;
 
 export default function EmailPage() {
 
@@ -96,19 +96,23 @@ export default function EmailPage() {
     
     setLoading(true);
 
-    grecaptcha.ready(() => {
-      grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: string) => {
+    getRecaptchaToken('submit').then((token: string) => {
 
-         const params = {
-            ...values, 
-            name: user?.candidate_name,
-            name_ar: user?.candidate_name_ar,
-            token: token
-         };
+       const params = {
+          ...values, 
+          name: user?.candidate_name,
+          name_ar: user?.candidate_name_ar,
+          token: token
+       };
 
-         onValidCaptcha(params);
+       onValidCaptcha(params);
+    }, () => {
+      setLoading(false);
+      alertDialog({
+        title: t("Error"),
+        description: t("Unable to verify that you are human. Please disable any ad blockers, check your connection and try again."),
       });
-    });  
+    });
   }
 
   function onValidCaptcha(values: any) {

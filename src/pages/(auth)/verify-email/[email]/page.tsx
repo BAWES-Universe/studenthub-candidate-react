@@ -26,14 +26,9 @@ import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
+import { getRecaptchaToken } from "@/utils/recaptcha";
 import { useIonRouter } from "@ionic/react";
 import AuthLayout from "../../layout";
- 
-declare global {
-  interface Window {
-    grecaptcha: any;
-  }
-}
  
 export default function VerifyEmailPage() {
 
@@ -95,8 +90,7 @@ export default function VerifyEmailPage() {
   }, []);
 
   function resendCode() {
-    window.grecaptcha.ready(() => {
-      window.grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: any ) => {
+    getRecaptchaToken('submit').then((token: string) => {
          
         //todo: handle error on clicking multiple times
         resendVerificationEmail(email, token).then(res => {
@@ -121,8 +115,12 @@ export default function VerifyEmailPage() {
             router.push('/');
           }
         });
+    }, () => {
+      alertDialog({
+        title: t("Error"),
+        description: t("Unable to verify that you are human. Please disable any ad blockers, check your connection and try again."),
       });
-    });  
+    });
   }
 
   // 2. Define a submit handler.

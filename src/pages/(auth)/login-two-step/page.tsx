@@ -23,9 +23,9 @@ import Loading from "./loading";
 import AuthLayout from "../layout"
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { errorMessage } from "@/utils/common";
+import { getRecaptchaToken } from "@/utils/recaptcha";
 //import { useQuery } from "@/utils/common"
 
-declare let grecaptcha: any;
 
 export default function LoginTwoStepPage() {
 
@@ -79,17 +79,21 @@ export default function LoginTwoStepPage() {
 
     setLoading(true);
 
-    grecaptcha.ready(() => {
-      grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: string) => {
+    getRecaptchaToken('submit').then((token: string) => {
 
-        const params = {
-          ...values, 
-          grecaptchaToken: token
-        };
+      const params = {
+        ...values, 
+        grecaptchaToken: token
+      };
 
-        onValidCaptcha(params);
+      onValidCaptcha(params);
+    }, () => {
+      setLoading(false);
+      alertDialog({
+        title: t("Error"),
+        description: t("Unable to verify that you are human. Please disable any ad blockers, check your connection and try again."),
       });
-    });  
+    });
   } 
 
   function onValidCaptcha(values: any) {

@@ -20,10 +20,10 @@ import { page, track } from "@/providers/analytics.service";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { useTranslation } from "react-i18next";
 import Loading from "./loading";
+import { getRecaptchaToken } from "@/utils/recaptcha";
 import AuthLayout from "../layout"
 
 
-declare let grecaptcha: any;
 
 export default function ForgotPasswordPage() {
   
@@ -64,8 +64,7 @@ export default function ForgotPasswordPage() {
     
     setLoading(true);
 
-    grecaptcha.ready(() => {
-        grecaptcha.execute('6Lei9R4pAAAAAEJYoXxoIvP2Uu0oq8iXkCVfmy6V', {action: 'submit'}).then((token: string) => {
+    getRecaptchaToken('submit').then((token: string) => {
            
             resetPasswordRequest(values.email, token).then(res => {
                 if (res.operation == 'success') {
@@ -83,6 +82,11 @@ export default function ForgotPasswordPage() {
             }).finally(() => {
                 setLoading(false);
             });
+    }, () => {
+        setLoading(false);
+        alertDialog({
+          title: t("Error"),
+          description: t("Unable to verify that you are human. Please disable any ad blockers, check your connection and try again."),
         });
     });
   } 
