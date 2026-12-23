@@ -1,0 +1,41 @@
+diff --git a/node_modules/@codetrix-studio/capacitor-google-auth/dist/esm/web.js b/node_modules/@codetrix-studio/capacitor-google-auth/dist/esm/web.js
+index dd62570..9783456 100644
+--- a/node_modules/@codetrix-studio/capacitor-google-auth/dist/esm/web.js
++++ b/node_modules/@codetrix-studio/capacitor-google-auth/dist/esm/web.js
+@@ -41,9 +41,10 @@ export class GoogleAuthWeb extends WebPlugin {
+             grantOfflineAccess: (_b = _options.grantOfflineAccess) !== null && _b !== void 0 ? _b : false,
+             scopes: _options.scopes || [],
+         };
+-        this.gapiLoaded = new Promise((resolve) => {
++        this.gapiLoaded = new Promise((resolve, reject) => {
+             // HACK: Relying on window object, can't get property in gapi.load callback
+             window.gapiResolve = resolve;
++            window.gapiReject = reject;
+             this.loadScript();
+         });
+         this.addUserChangeListener();
+@@ -59,8 +60,8 @@ export class GoogleAuthWeb extends WebPlugin {
+             if (this.options.scopes.length) {
+                 clientConfig.scope = this.options.scopes.join(' ');
+             }
+-            gapi.auth2.init(clientConfig);
+-            window.gapiResolve();
++            // gapi throws from its own callback if init fails with no error handler attached
++            gapi.auth2.init(clientConfig).then(() => window.gapiResolve(), (error) => window.gapiReject(error));
+         });
+     }
+     async signIn() {
+@@ -102,7 +103,12 @@ export class GoogleAuthWeb extends WebPlugin {
+         return gapi.auth2.getAuthInstance().signOut();
+     }
+     async addUserChangeListener() {
+-        await this.gapiLoaded;
++        try {
++            await this.gapiLoaded;
++        }
++        catch (_a) {
++            return;
++        }
+         gapi.auth2.getAuthInstance().currentUser.listen((googleUser) => {
+             this.notifyListeners('userChange', googleUser.isSignedIn() ? this.getUserFrom(googleUser) : null);
+         });
