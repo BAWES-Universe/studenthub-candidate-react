@@ -12,6 +12,7 @@ import { setIsProfileCompleted } from "@/store/slices/userSlice";
 import { useTranslation } from "react-i18next";
 import { alertDialog } from "@/hooks/use-alert-dialog";
 import { Script } from "@/utils/script";
+import * as Sentry from "@sentry/react";
  
 //import Rocket from '../../public/'; // Adjust the path as necessary
 
@@ -22,6 +23,7 @@ export function Hero() {
   const dispatch = useAppDispatch();
   const router = useHistory();
   const [googleLoginLoading, setGoogleLoginLoading] = useState(false);
+  const [googleAuthAvailable, setGoogleAuthAvailable] = useState(true);
   const { t } = useTranslation();
 
   useEffect(() => {
@@ -67,7 +69,7 @@ export function Hero() {
       }
     }).catch(async err => {
  
-      if (err = 'popup_closed_by_user') {
+      if (err === 'popup_closed_by_user' || err?.error === 'popup_closed_by_user') {
          
         /*alertDialog({
           title: t('Error'),
@@ -105,6 +107,13 @@ export function Hero() {
       clientId: '123188361193-od1ehqo4c35cle8mtplqetoenussu650.apps.googleusercontent.com',
       scopes: ['profile', 'email'],
       grantOfflineAccess: true,
+    })?.catch((err: any) => {
+      setGoogleAuthAvailable(false);
+      Sentry.captureException(err, {
+        level: 'warning',
+        tags: { google_auth: 'init_failed' },
+        extra: { error: err?.error, details: err?.details },
+      });
     });
 
     return () => {
@@ -125,13 +134,13 @@ export function Hero() {
         {t("Let's get you working!")}
       </h1>
       
-      <Button variant="outline" size="lg" disabled={googleLoginLoading} onClick={() => loginByGoogle()} 
+      {googleAuthAvailable && <Button variant="outline" size="lg" disabled={googleLoginLoading} onClick={() => loginByGoogle()} 
           className=" sm:w-[300px] h-[56px] mt-8">
           { googleLoginLoading && <Spinner />}
           { !googleLoginLoading && <>
               <img src='/assets/images/google.svg' />{t("Log in with Google")}</> 
           }
-        </Button>
+        </Button>}
         
       <div className={ `xs:flex sm:block xs:bottom-[76px] ${window.innerHeight >= 780 ? 'xs:fixed' : 'mt-4'} sm:bottom-auto sm:mt-8 sm:relative font-semibold text-base `}>
         

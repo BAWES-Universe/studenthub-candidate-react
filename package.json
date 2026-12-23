@@ -15,6 +15,7 @@
     "test.e2e": "cypress run",
     "test.unit": "vitest",
     "lint": "eslint",
+    "postinstall": "patch-package",
     "generate-assets": "npx @capacitor/assets generate",
     "sentry:sourcemaps": "sentry-cli sourcemaps inject --org pogi --project sh-student-app ./dist && sentry-cli sourcemaps upload --org pogi --project sh-student-app ./dist"
   },
@@ -95,6 +96,7 @@
     "eslint": "^8.35.0",
     "eslint-plugin-react": "^7.32.2",
     "jsdom": "^22.1.0",
+    "patch-package": "^8.0.1",
     "tailwindcss": "^3.4.17",
     "tailwindcss-animate": "^1.0.7",
     "terser": "^5.4.0",
