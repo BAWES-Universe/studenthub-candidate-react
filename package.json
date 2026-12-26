@@ -16,7 +16,7 @@
     "test.unit": "vitest",
     "lint": "eslint",
     "generate-assets": "npx @capacitor/assets generate",
-    "sentry:sourcemaps": "sentry-cli sourcemaps inject --org pogi --project sh-student-app ./dist && sentry-cli sourcemaps upload --org pogi --project sh-student-app ./dist"
+    "sentry:sourcemaps": "sentry-cli sourcemaps inject --org bawes-co --project sh-student-app ./dist && sentry-cli sourcemaps upload --org bawes-co --project sh-student-app ./dist"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.731.1",
