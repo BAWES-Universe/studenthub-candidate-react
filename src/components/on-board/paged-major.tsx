@@ -38,7 +38,7 @@ export default function PagedMajorInput({ selectedMajor, onSelect, name, custom_
     
     useEffect(() => {
         if(form.getValues(custom_major)){
-            handleSelect("other");
+            setShowCustomInput(true);
         }
     }, [form]);
 

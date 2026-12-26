@@ -69,10 +69,10 @@ export default function PagedUniversityInput({ educationDetail, onSelect, name, 
 
     // Initialize form values in useEffect
     useEffect(() => {
-        if(educationDetail.education_type !== 'standard'){
-            handleSelect(SPECIAL_OPTIONS.find(opt => opt.type === educationDetail.education_type));
-        }
-    }, [educationDetail, form]);
+        const option = SPECIAL_OPTIONS.find(opt => opt.type === educationDetail.education_type) || null;
+        setSelectedOption(option);
+        setShowCustomInput(option?.type === 'custom_university' || option?.type === 'studying_abroad');
+    }, [educationDetail.education_type]);
 
     useEffect(() => {
          
